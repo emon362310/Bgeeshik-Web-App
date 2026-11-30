@@ -1,0 +1,396 @@
+export type UserRole = 'union_admin' | 'sub_admin' | 'user';
+
+export interface UnionThemeStyle {
+  id: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  surfaceTint: string;
+  badgeText: string;
+  cardFrameStyle: string;
+}
+
+export interface UnionInfo {
+  id: string;
+  serialNo: number;
+  name: string;
+  logoUrl: string;
+  contactFacebook: string;
+  contactWhatsapp: string;
+  contactEmergency: string;
+  isClaimed: boolean;
+  isBlocked: boolean;
+}
+
+export interface AppUser {
+  id: string;
+  unionId: string;
+  name: string;
+  designation: string;
+  phone: string;
+  photoUrl?: string;
+  role: UserRole;
+  isBlocked: boolean;
+  createdAt: string;
+}
+
+export interface AdminUserDirectoryEntry extends AppUser {
+  unionName: string;
+  unionSerialNo: number;
+  passwordVisible: string | null;
+  hasPasswordSet: boolean;
+}
+
+export interface GlobalSettings {
+  appName: string;
+  appLogoUrl: string;
+  adminWhatsapp: string;
+  developer: {
+    name: string;
+    role: string;
+    photoUrl: string;
+    facebook: string;
+    whatsapp: string;
+    telegram: string;
+    linkedin: string;
+    twitter: string;
+    portfolio: string;
+  };
+}
+
+export interface SliderImage {
+  id: string;
+  imageUrl: string;
+  caption: string;
+  createdAt: string;
+}
+
+export interface CommitteeDirector {
+  id: string;
+  name: string;
+  role: string;
+  photoUrl: string;
+  whatsapp: string;
+}
+
+export interface PasswordResetRequest {
+  id: string;
+  userId: string;
+  unionId: string;
+  unionName: string;
+  userName: string;
+  phone: string;
+  uniqueCode: string;
+  status: 'pending' | 'completed';
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface PolicyStep {
+  id: string;
+  unionId: string;
+  stepNumber: number;
+  title: string;
+  description: string;
+}
+
+export interface BirthdayCardItem {
+  id: string;
+  unionId: string;
+  personName: string;
+  designation: string;
+  greetingText: string;
+  photoUrl: string;
+  createdAt: string;
+}
+
+export interface GalleryItem {
+  id: string;
+  unionId: string;
+  imageUrl: string;
+  caption: string;
+  createdAt: string;
+}
+
+export interface MonthlyFeeItem {
+  id: string;
+  unionId: string;
+  memberName: string;
+  phone: string;
+  monthName: string;
+  year: number;
+  amount: number;
+  status: 'paid' | 'due';
+  updatedAt: string;
+}
+
+export interface MeetingSchedule {
+  id: string;
+  unionId: string;
+  title: string;
+  scheduleType: 'meeting' | 'event';
+  meetingDate: string;
+  meetingTime: string;
+  venue: string;
+  agenda: string;
+  isCompleted: boolean;
+  createdAt: string;
+}
+
+export interface UnionMember {
+  id: string;
+  unionId: string;
+  name: string;
+  designation: string;
+  bloodGroup: string;
+  phone: string;
+  photoUrl: string;
+  createdAt: string;
+}
+
+export interface UnionSchool {
+  id: string;
+  unionId: string;
+  schoolName: string;
+  teacherOne: string;
+  teacherTwo: string;
+  address: string;
+  createdAt: string;
+}
+
+export interface SchoolStudent {
+  id: string;
+  unionId: string;
+  schoolId: string;
+  name: string;
+  className: string;
+  guardianPhone: string;
+  photoUrl: string;
+  createdAt: string;
+}
+
+export interface UnionEvent {
+  id: string;
+  unionId: string;
+  title: string;
+  description: string;
+  eventDate: string;
+  photos: string[];
+  isCompleted: boolean;
+  createdAt: string;
+}
+
+export interface UnionTransaction {
+  id: string;
+  unionId: string;
+  eventId?: string | null;
+  batchId?: string | null;
+  txType: 'income' | 'expense';
+  category: 'event' | 'donation' | 'monthly_fee' | 'other';
+  sourceOrPurpose: string;
+  remarks?: string;
+  amount: number;
+  txDate: string;
+  createdAt: string;
+}
+
+export interface UnionDashboardPayload {
+  union: UnionInfo;
+  globalSettings: GlobalSettings;
+  sliderImages: SliderImage[];
+  committeeDirectors: CommitteeDirector[];
+  policies: PolicyStep[];
+  birthdayCards: BirthdayCardItem[];
+  gallery: GalleryItem[];
+  monthlyFees: MonthlyFeeItem[];
+  meetings: MeetingSchedule[];
+  members: UnionMember[];
+  schools: UnionSchool[];
+  students: SchoolStudent[];
+  events: UnionEvent[];
+  transactions: UnionTransaction[];
+  unionUsers: AppUser[];
+}
+
+export interface UnionRankingEntry {
+  rank: number;
+  unionId: string;
+  unionName: string;
+  score: number;
+  schoolCount: number;
+  studentCount: number;
+  memberCount: number;
+  eventCount: number;
+  meetingCount: number;
+  totalExpense: number;
+  totalIncome: number;
+  isBlocked: boolean;
+  isClaimed: boolean;
+  reasonText: string;
+}
+
+export interface SupabaseStorageMetrics {
+  connected: boolean;
+  tablesReady: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  dbUsedBytes: number;
+  dbQuotaBytes: number;
+  storageUsedBytes: number;
+  storageQuotaBytes: number;
+  totalRows: number;
+  tableCounts: Array<{ table: string; label: string; rows: number }>;
+}
+
+export const DEFAULT_LOGO_URL = 'https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg';
+
+export const SOCIAL_BUTTON_ICONS = {
+  facebook: 'https://i.postimg.cc/FzvDr8Mr/images.png',
+  whatsapp: 'https://i.postimg.cc/FsZnRFFP/images-(1).png',
+  telegram: 'https://i.postimg.cc/hjd5P9hh/images-(2).png',
+  linkedin: 'https://i.postimg.cc/FsgwLgpk/images-(3).png',
+  twitter: 'https://i.postimg.cc/VNHxNfRD/images-(4).png',
+  portfolio: 'https://i.postimg.cc/ZKth3qSn/portfolio-icon-shadowed-detailed-portfolio-logo-free-vector.jpg',
+};
+
+export const HOME_FEATURE_ICONS = {
+  gallery: 'https://i.postimg.cc/FRrVw335/images.jpg',
+  monthlyFee: 'https://i.postimg.cc/GhVz9BwJ/images-(1).jpg',
+  schedule: 'https://i.postimg.cc/MTq9xh22/images-(2).jpg',
+};
+
+export const UNION_LIST: Array<{ id: string; serialNo: number; name: string }> = [
+  { id: 'union-01', serialNo: 1, name: 'বাগীশিক উত্তর মাদার্শা ইউনিয়ন' },
+  { id: 'union-02', serialNo: 2, name: 'বাগীশিক ফতেপুর ইউনিয়ন' },
+  { id: 'union-03', serialNo: 3, name: 'বাগীশিক মির্জাপুর ইউনিয়ন' },
+  { id: 'union-04', serialNo: 4, name: 'বাগীশিক বুড়িশ্চর ইউনিয়ন' },
+  { id: 'union-05', serialNo: 5, name: 'বাগীশিক ফরহাদাবাদ ইউনিয়ন' },
+  { id: 'union-06', serialNo: 6, name: 'বাগীশিক হাটহাজারী পৌরসভা ইউনিয়ন' },
+  { id: 'union-07', serialNo: 7, name: 'বাগীশিক চিকনদন্ডী ইউনিয়ন' },
+  { id: 'union-08', serialNo: 8, name: 'বাগীশিক মেখল ইউনিয়ন' },
+  { id: 'union-09', serialNo: 9, name: 'বাগীশিক নাঙ্গলমোড়া ইউনিয়ন' },
+  { id: 'union-10', serialNo: 10, name: 'বাগীশিক ধলই ইউনিয়ন' },
+  { id: 'union-11', serialNo: 11, name: 'বাগীশিক গুমানমর্দন ইউনিয়ন' },
+  { id: 'union-12', serialNo: 12, name: 'বাগীশিক শিকারপুর ইউনিয়ন' },
+  { id: 'union-13', serialNo: 13, name: 'বাগীশিক নাজিরহাট ইউনিয়ন' },
+];
+
+export const UNION_BIRTHDAY_THEMES: Record<string, UnionThemeStyle> = {
+  'union-01': {
+    id: 'union-01',
+    primaryColor: '#8B1E1E',
+    secondaryColor: '#D97706',
+    accentColor: '#F59E0B',
+    surfaceTint: '#FFF9ED',
+    badgeText: 'রয়েল গৈরিক ও সোনালি ঐতিহ্য',
+    cardFrameStyle: 'royal-crimson',
+  },
+  'union-02': {
+    id: 'union-02',
+    primaryColor: '#0F5132',
+    secondaryColor: '#CA8A04',
+    accentColor: '#16A34A',
+    surfaceTint: '#F2FBF6',
+    badgeText: 'শ্যামল পান্না ও স্বর্ণপদ্ম',
+    cardFrameStyle: 'emerald-gold',
+  },
+  'union-03': {
+    id: 'union-03',
+    primaryColor: '#1E3A8A',
+    secondaryColor: '#D97706',
+    accentColor: '#2563EB',
+    surfaceTint: '#F4F7FF',
+    badgeText: 'নীলাভ রাজকীয় আলপনা',
+    cardFrameStyle: 'sapphire-ornate',
+  },
+  'union-04': {
+    id: 'union-04',
+    primaryColor: '#7C2D12',
+    secondaryColor: '#EA580C',
+    accentColor: '#F97316',
+    surfaceTint: '#FFF7F2',
+    badgeText: 'প্রদীপ শিখা ও গেরুয়া',
+    cardFrameStyle: 'terracotta-diya',
+  },
+  'union-05': {
+    id: 'union-05',
+    primaryColor: '#581C87',
+    secondaryColor: '#D97706',
+    accentColor: '#9333EA',
+    surfaceTint: '#FAF5FF',
+    badgeText: 'বেগুনি ও স্বর্ণালি মণ্ডল',
+    cardFrameStyle: 'amethyst-lotus',
+  },
+  'union-06': {
+    id: 'union-06',
+    primaryColor: '#9F1239',
+    secondaryColor: '#E11D48',
+    accentColor: '#F59E0B',
+    surfaceTint: '#FFF1F4',
+    badgeText: 'পৌর উৎসব ও গোলাপী আভা',
+    cardFrameStyle: 'rose-imperial',
+  },
+  'union-07': {
+    id: 'union-07',
+    primaryColor: '#115E59',
+    secondaryColor: '#D97706',
+    accentColor: '#0D9488',
+    surfaceTint: '#F0FDFA',
+    badgeText: 'ময়ূরকণ্ঠী ও সোনালি কারুকাজ',
+    cardFrameStyle: 'teal-mandala',
+  },
+  'union-08': {
+    id: 'union-08',
+    primaryColor: '#78350F',
+    secondaryColor: '#B45309',
+    accentColor: '#F59E0B',
+    surfaceTint: '#FEFCE8',
+    badgeText: 'চন্দন কাঠ ও কাঁচা সোনা',
+    cardFrameStyle: 'sandalwood-gold',
+  },
+  'union-09': {
+    id: 'union-09',
+    primaryColor: '#312E81',
+    secondaryColor: '#CA8A04',
+    accentColor: '#4F46E5',
+    surfaceTint: '#EEF2FF',
+    badgeText: 'গভীর নীল ও গীতা প্রভা',
+    cardFrameStyle: 'indigo-heritage',
+  },
+  'union-10': {
+    id: 'union-10',
+    primaryColor: '#365314',
+    secondaryColor: '#CA8A04',
+    accentColor: '#65A30D',
+    surfaceTint: '#F7FEE7',
+    badgeText: 'তুলসী পাতা ও স্বর্ণরেখা',
+    cardFrameStyle: 'olive-serenity',
+  },
+  'union-11': {
+    id: 'union-11',
+    primaryColor: '#831843',
+    secondaryColor: '#D97706',
+    accentColor: '#DB2777',
+    surfaceTint: '#FDF2F8',
+    badgeText: 'মাঙ্গলিক সিঁদুর ও পদ্ম',
+    cardFrameStyle: 'magenta-festive',
+  },
+  'union-12': {
+    id: 'union-12',
+    primaryColor: '#0C4A6E',
+    secondaryColor: '#D97706',
+    accentColor: '#0284C7',
+    surfaceTint: '#F0F9FF',
+    badgeText: 'নদীতীর ও শান্তির প্রতীক',
+    cardFrameStyle: 'sky-crest',
+  },
+  'union-13': {
+    id: 'union-13',
+    primaryColor: '#4C1D95',
+    secondaryColor: '#B45309',
+    accentColor: '#7C3AED',
+    surfaceTint: '#F5F3FF',
+    badgeText: 'শঙ্খধ্বনি ও উৎসব মঞ্চ',
+    cardFrameStyle: 'royal-conch',
+  },
+};

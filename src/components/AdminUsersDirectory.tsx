@@ -1,0 +1,719 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Ban,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
+import type {
+  AdminUserDirectoryEntry,
+  UnionInfo,
+  UserRole,
+} from '../types/bagishik.ts';
+import { SafeImage } from './CommonUI.tsx';
+
+interface AdminUsersDirectoryProps {
+  unions: UnionInfo[];
+  searchQuery?: string;
+  onRefreshOverview: () => Promise<void>;
+  onToast: (type: 'success' | 'error', text: string) => void;
+}
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  union_admin: 'ইউনিয়ন এডমিন',
+  sub_admin: 'সাব-এডমিন',
+  user: 'সাধারণ ইউজার',
+};
+
+export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
+  unions,
+  searchQuery = '',
+  onRefreshOverview,
+  onToast,
+}) => {
+  const [users, setUsers] = useState<AdminUserDirectoryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  // Filters
+  const [unionFilter, setUnionFilter] = useState<string>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [localSearch, setLocalSearch] = useState('');
+
+  // Revealed password state map
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Add User Form
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    unionId: unions[0]?.id || 'union-01',
+    name: '',
+    designation: 'ইউনিয়ন এডমিন',
+    phone: '',
+    photoUrl: '',
+    role: 'union_admin' as UserRole,
+    password: '',
+  });
+
+  // Edit User Inline State
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({
+    unionId: '',
+    name: '',
+    designation: '',
+    phone: '',
+    photoUrl: '',
+    role: 'user' as UserRole,
+    newPassword: '',
+  });
+
+  const loadUsers = async () => {
+    try {
+      const res = await apiFetch<{ users: AdminUserDirectoryEntry[] }>('/api/main-admin/users');
+      setUsers(res.users);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'ইউজার তালিকা লোড হয়নি।');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadUsers();
+  }, []);
+
+  const filteredUsers = useMemo(() => {
+    const q = (localSearch || searchQuery).trim().toLowerCase();
+    return users.filter((u) => {
+      if (unionFilter !== 'all' && u.unionId !== unionFilter) return false;
+      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        u.unionName.toLowerCase().includes(q) ||
+        u.designation.toLowerCase().includes(q)
+      );
+    });
+  }, [users, unionFilter, roleFilter, localSearch, searchQuery]);
+
+  const counts = useMemo(() => {
+    return {
+      total: users.length,
+      unionAdmin: users.filter((u) => u.role === 'union_admin').length,
+      subAdmin: users.filter((u) => u.role === 'sub_admin').length,
+      general: users.filter((u) => u.role === 'user').length,
+      blocked: users.filter((u) => u.isBlocked).length,
+    };
+  }, [users]);
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch('/api/main-admin/users', {
+        method: 'POST',
+        body: JSON.stringify(createForm),
+      });
+      setCreateForm({
+        unionId: unions[0]?.id || 'union-01',
+        name: '',
+        designation: 'ইউনিয়ন এডমিন',
+        phone: '',
+        photoUrl: '',
+        role: 'union_admin',
+        password: '',
+      });
+      setShowCreateForm(false);
+      onToast('success', 'নতুন ইউজার/এডমিন অ্যাকাউন্ট তৈরি হয়েছে!');
+      await Promise.all([loadUsers(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'তৈরি করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEdit = async (id: string) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/users/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editForm),
+      });
+      setEditingId(null);
+      onToast('success', 'ইউজারের তথ্য ও পাসওয়ার্ড আপডেট হয়েছে!');
+      await Promise.all([loadUsers(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleBlock = async (id: string) => {
+    try {
+      await apiFetch(`/api/main-admin/users/${id}/toggle-block`, { method: 'PATCH' });
+      onToast('success', 'অ্যাকাউন্ট স্ট্যাটাস পরিবর্তন হয়েছে।');
+      await Promise.all([loadUsers(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'পরিবর্তন ব্যর্থ হয়েছে।');
+    }
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/users/${id}`, { method: 'DELETE' });
+      onToast('success', 'ইউজার অ্যাকাউন্ট মুছে ফেলা হয়েছে।');
+      await Promise.all([loadUsers(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopy = async (id: string, val: string, label: string) => {
+    const ok = await copyTextToClipboard(val);
+    if (ok) {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1600);
+      onToast('success', `${label} কপি হয়েছে!`);
+    }
+  };
+
+  const inputCls =
+    'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs outline-none focus:border-[#6D4AFF]';
+
+  return (
+    <div className="space-y-5">
+      {/* Top KPI Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        {[
+          { label: 'মোট অ্যাকাউন্ট', val: counts.total, color: 'text-[#6D4AFF]' },
+          { label: 'ইউনিয়ন এডমিন', val: counts.unionAdmin, color: 'text-emerald-600' },
+          { label: 'সাব-এডমিন', val: counts.subAdmin, color: 'text-sky-600' },
+          { label: 'সাধারণ ইউজার', val: counts.general, color: 'text-slate-700 dark:text-slate-200' },
+          { label: 'ব্লককৃত', val: counts.blocked, color: 'text-rose-600' },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs"
+          >
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {item.label}
+            </p>
+            <p className={`text-xl font-bold font-mono tabular-nums mt-1 ${item.color}`}>
+              {item.val}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {/* Filter & Create Bar */}
+      <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 flex-1">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
+                placeholder="নাম, নাম্বার বা ইউনিয়ন দিয়ে খুঁজুন..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs outline-none focus:border-[#6D4AFF]"
+              />
+            </div>
+
+            <select
+              value={unionFilter}
+              onChange={(e) => setUnionFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs outline-none focus:border-[#6D4AFF]"
+            >
+              <option value="all">সকল ১৩টি ইউনিয়ন ({users.length})</option>
+              {unions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as 'all' | UserRole)}
+              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs outline-none focus:border-[#6D4AFF]"
+            >
+              <option value="all">সকল রোল</option>
+              <option value="union_admin">ইউনিয়ন এডমিন</option>
+              <option value="sub_admin">সাব-এডমিন</option>
+              <option value="user">সাধারণ ইউজার</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowCreateForm((v) => !v)}
+            className="min-h-[38px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{showCreateForm ? 'বন্ধ করুন' : 'নতুন ইউজার / এডমিন যোগ'}</span>
+          </button>
+        </div>
+
+        {/* Create User Form */}
+        {showCreateForm && (
+          <form
+            onSubmit={handleCreateUser}
+            className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+          >
+            <select
+              value={createForm.unionId}
+              onChange={(e) => setCreateForm({ ...createForm, unionId: e.target.value })}
+              className={inputCls}
+            >
+              {unions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={createForm.role}
+              onChange={(e) =>
+                setCreateForm({ ...createForm, role: e.target.value as UserRole })
+              }
+              className={inputCls}
+            >
+              <option value="union_admin">ইউনিয়ন এডমিন</option>
+              <option value="sub_admin">সাব-এডমিন</option>
+              <option value="user">সাধারণ ইউজার</option>
+            </select>
+
+            <input
+              placeholder="নাম *"
+              value={createForm.name}
+              onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
+              className={inputCls}
+              required
+            />
+
+            <input
+              placeholder="পদবী *"
+              value={createForm.designation}
+              onChange={(e) => setCreateForm({ ...createForm, designation: e.target.value })}
+              className={inputCls}
+              required
+            />
+
+            <input
+              placeholder="মোবাইল নাম্বার *"
+              value={createForm.phone}
+              onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })}
+              className={`${inputCls} font-mono`}
+              required
+            />
+
+            <input
+              type="text"
+              placeholder="পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) *"
+              value={createForm.password}
+              onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
+              className={`${inputCls} font-mono`}
+              minLength={6}
+              required
+            />
+
+            <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                <input
+                  placeholder="ছবির লিংক (ঐচ্ছিক)"
+                  value={createForm.photoUrl}
+                  onChange={(e) => setCreateForm({ ...createForm, photoUrl: e.target.value })}
+                  className={inputCls}
+                />
+                <label className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>ছবি আপলোড</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const dataUrl = await readFileAsResizedDataUrl(f, 420);
+                      setCreateForm((prev) => ({ ...prev, photoUrl: dataUrl }));
+                    }}
+                  />
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                অ্যাকাউন্ট সংরক্ষণ করুন
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      {/* Users Cards Grid */}
+      {loading ? (
+        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
+          ইউজার তথ্য লোড হচ্ছে...
+        </div>
+      ) : filteredUsers.length === 0 ? (
+        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
+          কোনো নিবন্ধিত ইউজার বা এডমিন পাওয়া যায়নি।
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          {filteredUsers.map((u) => {
+            const isRevealed = Boolean(revealedIds[u.id]);
+            const isEditing = editingId === u.id;
+
+            return (
+              <div
+                key={u.id}
+                className={`bg-white dark:bg-[#151828] rounded-2xl border p-4 shadow-xs space-y-3 transition-all ${
+                  u.isBlocked
+                    ? 'border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/10'
+                    : 'border-slate-200/80 dark:border-slate-800'
+                }`}
+              >
+                {isEditing ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold text-[#6D4AFF]">
+                        ইউজার তথ্য ও পাসওয়ার্ড এডিট করুন
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={editForm.unionId}
+                        onChange={(e) => setEditForm({ ...editForm, unionId: e.target.value })}
+                        className={inputCls}
+                      >
+                        {unions.map((un) => (
+                          <option key={un.id} value={un.id}>
+                            {un.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={editForm.role}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, role: e.target.value as UserRole })
+                        }
+                        className={inputCls}
+                      >
+                        <option value="union_admin">ইউনিয়ন এডমিন</option>
+                        <option value="sub_admin">সাব-এডমিন</option>
+                        <option value="user">সাধারণ ইউজার</option>
+                      </select>
+                      <input
+                        value={editForm.name}
+                        onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                        className={inputCls}
+                        placeholder="নাম"
+                      />
+                      <input
+                        value={editForm.designation}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, designation: e.target.value })
+                        }
+                        className={inputCls}
+                        placeholder="পদবী"
+                      />
+                      <input
+                        value={editForm.phone}
+                        onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                        className={`${inputCls} font-mono`}
+                        placeholder="মোবাইল নাম্বার"
+                      />
+                      <input
+                        type="text"
+                        value={editForm.newPassword}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, newPassword: e.target.value })
+                        }
+                        className={`${inputCls} font-mono`}
+                        placeholder="নতুন পাসওয়ার্ড (খালি রাখলে আগেরটি থাকবে)"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <SafeImage
+                        src={editForm.photoUrl}
+                        alt={editForm.name}
+                        className="w-10 h-10 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      />
+                      <input
+                        value={editForm.photoUrl}
+                        onChange={(e) => setEditForm({ ...editForm, photoUrl: e.target.value })}
+                        className={`${inputCls} flex-1`}
+                        placeholder="ছবির লিংক"
+                      />
+                      <label className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>ছবি</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const dataUrl = await readFileAsResizedDataUrl(f, 420);
+                            setEditForm((prev) => ({ ...prev, photoUrl: dataUrl }));
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        বাতিল
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleSaveEdit(u.id)}
+                        className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>সেভ করুন</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* Top Row: Avatar, Name, Union, Role, Action Buttons */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <SafeImage
+                          src={u.photoUrl || ''}
+                          alt={u.name}
+                          className="w-14 h-14 rounded-2xl object-cover shrink-0 border-2 border-indigo-100 dark:border-indigo-900/60"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {u.name}
+                            </h3>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 ${
+                                u.role === 'union_admin'
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : u.role === 'sub_admin'
+                                  ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {u.role === 'union_admin' ? (
+                                <ShieldCheck className="w-3 h-3" />
+                              ) : u.role === 'sub_admin' ? (
+                                <UserCheck className="w-3 h-3" />
+                              ) : (
+                                <Users className="w-3 h-3" />
+                              )}
+                              {ROLE_LABELS[u.role]}
+                            </span>
+                            {u.isBlocked && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                                ব্লককৃত
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {u.designation || 'পদবী উল্লেখ নেই'}
+                          </p>
+                          <p className="text-[11px] font-semibold text-[#6D4AFF] dark:text-violet-400 truncate mt-0.5">
+                            {u.unionName}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(u.id);
+                            setEditForm({
+                              unionId: u.unionId,
+                              name: u.name,
+                              designation: u.designation,
+                              phone: u.phone,
+                              photoUrl: u.photoUrl || '',
+                              role: u.role,
+                              newPassword: '',
+                            });
+                          }}
+                          className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-[#6D4AFF] cursor-pointer"
+                          title="এডিট"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBlock(u.id)}
+                          className={`p-2 rounded-xl cursor-pointer ${
+                            u.isBlocked
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                          title={u.isBlocked ? 'আনব্লক' : 'ব্লক'}
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteUser(u.id)}
+                          className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
+                          title="মুছুন"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Credentials Info Box: Number + Password */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {/* Phone Box */}
+                      <div className="rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/70 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-semibold text-slate-400 flex items-center gap-1">
+                            <Phone className="w-3 h-3" />
+                            <span>মোবাইল নাম্বার</span>
+                          </p>
+                          <p className="text-xs font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                            {u.phone}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`phone-${u.id}`, u.phone, 'মোবাইল নাম্বার')}
+                          className="p-1.5 rounded-lg bg-white dark:bg-[#151828] border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#6D4AFF] cursor-pointer shrink-0"
+                          title="নাম্বার কপি"
+                        >
+                          {copiedId === `phone-${u.id}` ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Password Box */}
+                      <div className="rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/70 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-semibold text-slate-400 flex items-center gap-1">
+                            <KeyRound className="w-3 h-3" />
+                            <span>পাসওয়ার্ড</span>
+                          </p>
+                          {u.passwordVisible ? (
+                            <p className="text-xs font-bold font-mono text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                              {isRevealed ? u.passwordVisible : '••••••••'}
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingId(u.id);
+                                setEditForm({
+                                  unionId: u.unionId,
+                                  name: u.name,
+                                  designation: u.designation,
+                                  phone: u.phone,
+                                  photoUrl: u.photoUrl || '',
+                                  role: u.role,
+                                  newPassword: '',
+                                });
+                              }}
+                              className="text-[11px] font-semibold text-[#6D4AFF] hover:underline mt-0.5 cursor-pointer"
+                            >
+                              নতুন পাসওয়ার্ড সেট করুন
+                            </button>
+                          )}
+                        </div>
+
+                        {u.passwordVisible && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedIds((prev) => ({
+                                  ...prev,
+                                  [u.id]: !prev[u.id],
+                                }))
+                              }
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#151828] border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#6D4AFF] cursor-pointer"
+                              title={isRevealed ? 'লুকান' : 'দেখুন'}
+                            >
+                              {isRevealed ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopy(
+                                  `pwd-${u.id}`,
+                                  u.passwordVisible || '',
+                                  'পাসওয়ার্ড'
+                                )
+                              }
+                              className="p-1.5 rounded-lg bg-white dark:bg-[#151828] border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#6D4AFF] cursor-pointer"
+                              title="পাসওয়ার্ড কপি"
+                            >
+                              {copiedId === `pwd-${u.id}` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

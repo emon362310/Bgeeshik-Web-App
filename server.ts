@@ -1,0 +1,2149 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { createServer as createViteServer } from 'vite';
+import {
+  decryptCredential,
+  encryptCredential,
+  hashPassword,
+  isSafeHttpUrl,
+  isSafeImageSource,
+  type StoredUser,
+  store,
+  verifyPassword,
+} from './src/server/store.ts';
+
+const PORT = 3000;
+const USER_COOKIE_NAME = 'bagishik_session';
+const ADMIN_COOKIE_NAME = 'bagishik_main_admin';
+
+// Session signing key: read from env or generate ephemeral cryptographic secret
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+    ? process.env.SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+interface SessionPayload {
+  sub: string;
+  type: 'user' | 'main_admin';
+  exp: number;
+}
+
+function signToken(payload: SessionPayload): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyToken(token: string | undefined, expectedType: 'user' | 'main_admin'): SessionPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  if (!data || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as SessionPayload;
+    if (parsed.type !== expectedType) return null;
+    if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function setSessionCookie(res: Response, name: string, token: string, maxAgeMs: number): void {
+  res.cookie(name, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    partitioned: true,
+    maxAge: maxAgeMs,
+    path: '/',
+  });
+}
+
+function clearSessionCookie(res: Response, name: string): void {
+  res.clearCookie(name, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    partitioned: true,
+    path: '/',
+  });
+}
+
+function normalizePhone(raw: string): string {
+  return String(raw || '').replace(/[^\d+]/g, '').trim();
+}
+
+function verifyCsrf(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+  const hasCustomHeader = req.get('x-requested-with') === 'XMLHttpRequest';
+  const origin = req.get('origin');
+  const host = req.get('x-forwarded-host') || req.get('host');
+  let originMatches = false;
+  if (origin && host) {
+    try {
+      originMatches = new URL(origin).host === host;
+    } catch {
+      originMatches = false;
+    }
+  }
+  if (!hasCustomHeader && !originMatches) {
+    res.status(403).json({ error: 'নিরাপত্তা যাচাই ব্যর্থ হয়েছে। অনুগ্রহ করে পেজটি রিফ্রেশ করুন।' });
+    return;
+  }
+  next();
+}
+
+interface AuthedRequest extends Request {
+  currentUser?: StoredUser;
+}
+
+function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const token = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
+  const payload = verifyToken(token, 'user');
+  if (!payload) {
+    res.status(401).json({ error: 'অনুগ্রহ করে পুনরায় লগইন করুন।' });
+    return;
+  }
+  const state = store.getState();
+  const user = state.users.find((u) => u.id === payload.sub);
+  if (!user) {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    res.status(401).json({ error: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' });
+    return;
+  }
+  const union = state.unions.find((u) => u.id === user.unionId);
+  if (!union || union.isBlocked || user.isBlocked) {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    res.status(403).json({
+      error: 'আপনার ইউনিয়ন বা অ্যাকাউন্ট সাময়িকভাবে মেইন এডমিন দ্বারা ব্লক করা হয়েছে।',
+    });
+    return;
+  }
+  req.currentUser = user;
+  next();
+}
+
+function requireUnionManager(req: AuthedRequest, res: Response, next: NextFunction): void {
+  requireUserAuth(req, res, () => {
+    const user = req.currentUser!;
+    if (user.role !== 'union_admin' && user.role !== 'sub_admin') {
+      res.status(403).json({ error: 'শুধুমাত্র ইউনিয়ন এডমিন বা সাব-এডমিন এই পরিবর্তন করতে পারবেন।' });
+      return;
+    }
+    next();
+  });
+}
+
+function requireMainAdminAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = req.cookies?.[ADMIN_COOKIE_NAME] as string | undefined;
+  const payload = verifyToken(token, 'main_admin');
+  if (!payload) {
+    res.status(401).json({ error: 'মেইন এডমিন লগইন প্রয়োজন।' });
+    return;
+  }
+  next();
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(cookieParser());
+  app.use(express.json({ limit: '10mb' }));
+  app.use('/api', verifyCsrf);
+
+  // --------------------------------------------------------------------------
+  // PUBLIC BOOTSTRAP & AUTH ROUTES
+  // --------------------------------------------------------------------------
+
+  app.get('/api/bootstrap', (_req, res) => {
+    res.json(store.getPublicBootstrap());
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
+    const payload = verifyToken(token, 'user');
+    if (!payload) {
+      res.json({ user: null });
+      return;
+    }
+    const state = store.getState();
+    const user = state.users.find((u) => u.id === payload.sub);
+    if (!user) {
+      clearSessionCookie(res, USER_COOKIE_NAME);
+      res.json({ user: null });
+      return;
+    }
+    const union = state.unions.find((u) => u.id === user.unionId);
+    if (!union || union.isBlocked || user.isBlocked) {
+      clearSessionCookie(res, USER_COOKIE_NAME);
+      res.json({
+        user: null,
+        blockedMessage: 'আপনার ইউনিয়ন বা অ্যাকাউন্ট সাময়িকভাবে মেইন এডমিন দ্বারা ব্লক করা হয়েছে।',
+      });
+      return;
+    }
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/register-union', (req, res) => {
+    const { unionId, name, designation, phone, photoUrl, password, confirmPassword } = req.body || {};
+    const cleanPhone = normalizePhone(phone);
+    const cleanName = String(name || '').trim();
+    const cleanDesignation = String(designation || '').trim();
+    const cleanPhoto = String(photoUrl || '').trim();
+
+    if (!unionId || !cleanName || !cleanDesignation || !cleanPhone || !password) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সকল প্রয়োজনীয় ঘর সঠিকভাবে পূরণ করুন।' });
+      return;
+    }
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    if (String(password).length < 6) {
+      res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি।' });
+      return;
+    }
+
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === unionId);
+    if (!union) {
+      res.status(404).json({ error: 'নির্বাচিত ইউনিয়ন খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (union.isBlocked) {
+      res.status(403).json({ error: 'এই ইউনিয়নটি সাময়িকভাবে ব্লক করা রয়েছে।' });
+      return;
+    }
+    const existingAdmin = state.users.find((u) => u.unionId === unionId && u.role === 'union_admin');
+    if (existingAdmin) {
+      res.status(409).json({
+        error: 'এই ইউনিয়ন ইতিমধ্যে রেজিস্টার করা হয়েছে। অনুগ্রহ করে ইউজার হিসেবে রেজিস্টার করুন অথবা লগইন করুন।',
+      });
+      return;
+    }
+    if (state.users.some((u) => u.phone === cleanPhone)) {
+      res.status(409).json({ error: 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।' });
+      return;
+    }
+
+    const newUser: StoredUser = {
+      id: crypto.randomUUID(),
+      unionId,
+      name: cleanName,
+      designation: cleanDesignation,
+      phone: cleanPhone,
+      photoUrl: cleanPhoto,
+      passwordHash: hashPassword(String(password)),
+      encryptedCredential: encryptCredential(String(password)),
+      role: 'union_admin',
+      isBlocked: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    union.isClaimed = true;
+    state.users.push(newUser);
+    store.persist();
+
+    const token = signToken({
+      sub: newUser.id,
+      type: 'user',
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(res, USER_COOKIE_NAME, token, 30 * 24 * 60 * 60 * 1000);
+    res.status(201).json({ user: store.sanitizeUser(newUser) });
+  });
+
+  app.post('/api/auth/register-user', (req, res) => {
+    const { unionId, name, phone, photoUrl, password, confirmPassword } = req.body || {};
+    const cleanPhone = normalizePhone(phone);
+    const cleanName = String(name || '').trim();
+    const cleanPhoto = String(photoUrl || '').trim();
+
+    if (!unionId || !cleanName || !cleanPhone || !password) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সকল তথ্য সঠিকভাবে পূরণ করুন।' });
+      return;
+    }
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    if (String(password).length < 6) {
+      res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি।' });
+      return;
+    }
+
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === unionId);
+    if (!union) {
+      res.status(404).json({ error: 'নির্বাচিত ইউনিয়ন খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (union.isBlocked) {
+      res.status(403).json({ error: 'এই ইউনিয়নটি সাময়িকভাবে ব্লক করা রয়েছে।' });
+      return;
+    }
+    if (state.users.some((u) => u.phone === cleanPhone)) {
+      res.status(409).json({ error: 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।' });
+      return;
+    }
+
+    const newUser: StoredUser = {
+      id: crypto.randomUUID(),
+      unionId,
+      name: cleanName,
+      designation: 'ইউনিয়ন সদস্য',
+      phone: cleanPhone,
+      photoUrl: cleanPhoto,
+      passwordHash: hashPassword(String(password)),
+      encryptedCredential: encryptCredential(String(password)),
+      role: 'user',
+      isBlocked: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    state.users.push(newUser);
+    store.persist();
+
+    const token = signToken({
+      sub: newUser.id,
+      type: 'user',
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(res, USER_COOKIE_NAME, token, 30 * 24 * 60 * 60 * 1000);
+    res.status(201).json({ user: store.sanitizeUser(newUser) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { loginType, unionId, phone, password } = req.body || {};
+    const cleanPhone = normalizePhone(phone);
+
+    if (!unionId || !cleanPhone || !password) {
+      res.status(400).json({ error: 'ইউনিয়ন, মোবাইল নাম্বার এবং পাসওয়ার্ড দিন।' });
+      return;
+    }
+
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (union.isBlocked) {
+      res.status(403).json({ error: 'এই ইউনিয়নটি সাময়িকভাবে মেইন এডমিন দ্বারা ব্লক করা হয়েছে।' });
+      return;
+    }
+
+    const user = state.users.find((u) => u.phone === cleanPhone && u.unionId === unionId);
+    if (!user || !verifyPassword(String(password), user.passwordHash)) {
+      res.status(401).json({ error: 'মোবাইল নাম্বার অথবা পাসওয়ার্ড সঠিক নয়।' });
+      return;
+    }
+
+    if (loginType === 'union' && user.role !== 'union_admin' && user.role !== 'sub_admin') {
+      res.status(403).json({ error: 'এই অ্যাকাউন্টটি ইউনিয়ন এডমিন অ্যাকাউন্ট নয়। অনুগ্রহ করে ইউজার লগইন ব্যবহার করুন।' });
+      return;
+    }
+
+    if (user.isBlocked) {
+      res.status(403).json({ error: 'আপনার অ্যাকাউন্টটি সাময়িকভাবে ব্লক করা হয়েছে।' });
+      return;
+    }
+
+    const token = signToken({
+      sub: user.id,
+      type: 'user',
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(res, USER_COOKIE_NAME, token, 30 * 24 * 60 * 60 * 1000);
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/forgot-password', (req, res) => {
+    const cleanPhone = normalizePhone(req.body?.phone);
+    if (!cleanPhone) {
+      res.status(400).json({ error: 'আপনার নিবন্ধিত মোবাইল নাম্বার লিখুন।' });
+      return;
+    }
+
+    const state = store.getState();
+    const user = state.users.find((u) => u.phone === cleanPhone);
+    if (!user) {
+      res.status(404).json({ error: 'এই মোবাইল নাম্বার দিয়ে কোনো অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    const union = state.unions.find((u) => u.id === user.unionId);
+    const uniqueCode = `BGK-${crypto.randomInt(100000, 999999)}`;
+
+    const resetReq = {
+      id: crypto.randomUUID(),
+      userId: user.id,
+      unionId: user.unionId,
+      unionName: union?.name || 'বাগীশিক ইউনিয়ন',
+      userName: user.name,
+      phone: user.phone,
+      uniqueCode,
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+
+    state.passwordResetRequests.unshift(resetReq);
+    store.persist();
+
+    res.status(201).json({
+      request: resetReq,
+      adminWhatsapp: state.globalSettings.adminWhatsapp,
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // UNION DASHBOARD & WORKSPACE ROUTES
+  // --------------------------------------------------------------------------
+
+  app.get('/api/union/dashboard', requireUserAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const dashboard = store.getUnionDashboard(user.unionId);
+    if (!dashboard) {
+      res.status(404).json({ error: 'ইউনিয়ন তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    res.json(dashboard);
+  });
+
+  app.patch('/api/union/profile', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { name, logoUrl } = req.body || {};
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === user.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    if (name !== undefined && String(name).trim()) {
+      union.name = String(name).trim();
+    }
+    if (logoUrl !== undefined && String(logoUrl).trim()) {
+      if (!isSafeImageSource(String(logoUrl))) {
+        res.status(400).json({ error: 'লোগোর ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      union.logoUrl = String(logoUrl).trim();
+    }
+    store.persist();
+    res.json({ union });
+  });
+
+  app.patch('/api/union/contact', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { contactFacebook, contactWhatsapp, contactEmergency } = req.body || {};
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === user.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    if (contactFacebook !== undefined) {
+      if (!isSafeHttpUrl(String(contactFacebook))) {
+        res.status(400).json({ error: 'সঠিক ফেসবুক লিংক দিন।' });
+        return;
+      }
+      union.contactFacebook = String(contactFacebook).trim();
+    }
+    if (contactWhatsapp !== undefined) {
+      union.contactWhatsapp = String(contactWhatsapp).trim();
+    }
+    if (contactEmergency !== undefined) {
+      union.contactEmergency = String(contactEmergency).trim();
+    }
+    store.persist();
+    res.json({ union });
+  });
+
+  // Policies
+  app.post('/api/union/policies', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { title, description, stepNumber } = req.body || {};
+    if (!String(title || '').trim() || !String(description || '').trim()) {
+      res.status(400).json({ error: 'শিরোনাম ও বিবরণ লিখুন।' });
+      return;
+    }
+    const state = store.getState();
+    const existing = state.policies.filter((p) => p.unionId === user.unionId);
+    const nextStep = Number(stepNumber) || existing.length + 1;
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      stepNumber: nextStep,
+      title: String(title).trim(),
+      description: String(description).trim(),
+    };
+    state.policies.push(item);
+    store.persist();
+    res.status(201).json({ policy: item });
+  });
+
+  app.patch('/api/union/policies/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const item = state.policies.find((p) => p.id === req.params.id && p.unionId === user.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'নীতিমালা খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title).trim();
+    if (req.body?.description !== undefined) item.description = String(req.body.description).trim();
+    if (req.body?.stepNumber !== undefined) item.stepNumber = Number(req.body.stepNumber) || item.stepNumber;
+    store.persist();
+    res.json({ policy: item });
+  });
+
+  app.delete('/api/union/policies/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.policies.findIndex((p) => p.id === req.params.id && p.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'নীতিমালা পাওয়া যায়নি।' });
+      return;
+    }
+    state.policies.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Birthday Cards
+  app.post('/api/union/birthday-cards', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { personName, designation, greetingText, photoUrl } = req.body || {};
+    if (!String(personName || '').trim() || !String(designation || '').trim() || !String(greetingText || '').trim()) {
+      res.status(400).json({ error: 'নাম, পদবী এবং শুভেচ্ছা বার্তা লিখুন।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      personName: String(personName).trim(),
+      designation: String(designation).trim(),
+      greetingText: String(greetingText).trim(),
+      photoUrl: String(photoUrl || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().birthdayCards.unshift(item);
+    store.persist();
+    res.status(201).json({ card: item });
+  });
+
+  app.delete('/api/union/birthday-cards/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.birthdayCards.findIndex((c) => c.id === req.params.id && c.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'কার্ড পাওয়া যায়নি।' });
+      return;
+    }
+    state.birthdayCards.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Gallery
+  app.post('/api/union/gallery', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { imageUrl, caption } = req.body || {};
+    if (!String(imageUrl || '').trim() || !isSafeImageSource(String(imageUrl))) {
+      res.status(400).json({ error: 'সঠিক ছবি আপলোড করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      imageUrl: String(imageUrl).trim(),
+      caption: String(caption || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().gallery.unshift(item);
+    store.persist();
+    res.status(201).json({ item });
+  });
+
+  app.delete('/api/union/gallery/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.gallery.findIndex((g) => g.id === req.params.id && g.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ছবি পাওয়া যায়নি।' });
+      return;
+    }
+    state.gallery.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Monthly Fees
+  app.post('/api/union/monthly-fees', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { memberName, phone, monthName, year, amount, status } = req.body || {};
+    if (!String(memberName || '').trim() || !String(monthName || '').trim()) {
+      res.status(400).json({ error: 'সদস্যের নাম ও মাস নির্বাচন করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      memberName: String(memberName).trim(),
+      phone: normalizePhone(phone || ''),
+      monthName: String(monthName).trim(),
+      year: Number(year) || new Date().getFullYear(),
+      amount: Math.max(0, Number(amount) || 0),
+      status: status === 'paid' ? ('paid' as const) : ('due' as const),
+      updatedAt: new Date().toISOString(),
+    };
+    store.getState().monthlyFees.unshift(item);
+    store.persist();
+    res.status(201).json({ fee: item });
+  });
+
+  app.patch('/api/union/monthly-fees/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const item = state.monthlyFees.find((f) => f.id === req.params.id && f.unionId === user.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.memberName !== undefined) item.memberName = String(req.body.memberName).trim();
+    if (req.body?.phone !== undefined) item.phone = normalizePhone(req.body.phone);
+    if (req.body?.monthName !== undefined) item.monthName = String(req.body.monthName).trim();
+    if (req.body?.year !== undefined) item.year = Number(req.body.year) || item.year;
+    if (req.body?.amount !== undefined) item.amount = Math.max(0, Number(req.body.amount) || 0);
+    if (req.body?.status === 'paid' || req.body?.status === 'due') item.status = req.body.status;
+    item.updatedAt = new Date().toISOString();
+    store.persist();
+    res.json({ fee: item });
+  });
+
+  app.delete('/api/union/monthly-fees/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.monthlyFees.findIndex((f) => f.id === req.params.id && f.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    state.monthlyFees.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Meetings & Schedules
+  app.post('/api/union/meetings', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { title, scheduleType, meetingDate, meetingTime, venue, agenda, isCompleted } = req.body || {};
+    if (!String(title || '').trim() || !String(meetingDate || '').trim() || !String(venue || '').trim()) {
+      res.status(400).json({ error: 'শিরোনাম, তারিখ এবং স্থান উল্লেখ করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      title: String(title).trim(),
+      scheduleType: scheduleType === 'event' ? ('event' as const) : ('meeting' as const),
+      meetingDate: String(meetingDate).trim(),
+      meetingTime: String(meetingTime || '').trim(),
+      venue: String(venue).trim(),
+      agenda: String(agenda || '').trim(),
+      isCompleted: Boolean(isCompleted),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().meetings.unshift(item);
+    store.persist();
+    res.status(201).json({ meeting: item });
+  });
+
+  app.patch('/api/union/meetings/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const item = state.meetings.find((m) => m.id === req.params.id && m.unionId === user.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title).trim();
+    if (req.body?.scheduleType === 'meeting' || req.body?.scheduleType === 'event') {
+      item.scheduleType = req.body.scheduleType;
+    }
+    if (req.body?.meetingDate !== undefined) item.meetingDate = String(req.body.meetingDate).trim();
+    if (req.body?.meetingTime !== undefined) item.meetingTime = String(req.body.meetingTime).trim();
+    if (req.body?.venue !== undefined) item.venue = String(req.body.venue).trim();
+    if (req.body?.agenda !== undefined) item.agenda = String(req.body.agenda).trim();
+    if (req.body?.isCompleted !== undefined) item.isCompleted = Boolean(req.body.isCompleted);
+    store.persist();
+    res.json({ meeting: item });
+  });
+
+  app.delete('/api/union/meetings/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.meetings.findIndex((m) => m.id === req.params.id && m.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
+      return;
+    }
+    state.meetings.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Union Committee Members
+  app.post('/api/union/members', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { name, designation, bloodGroup, phone, photoUrl } = req.body || {};
+    if (!String(name || '').trim() || !String(designation || '').trim() || !String(phone || '').trim()) {
+      res.status(400).json({ error: 'সদস্যের নাম, পদবী এবং মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      name: String(name).trim(),
+      designation: String(designation).trim(),
+      bloodGroup: String(bloodGroup || 'O+').trim(),
+      phone: normalizePhone(phone),
+      photoUrl: String(photoUrl || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().members.unshift(item);
+    store.persist();
+    res.status(201).json({ member: item });
+  });
+
+  app.delete('/api/union/members/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.members.findIndex((m) => m.id === req.params.id && m.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
+      return;
+    }
+    state.members.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Schools & Students
+  app.post('/api/union/schools', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { schoolName, teacherOne, teacherTwo, address } = req.body || {};
+    if (!String(schoolName || '').trim() || !String(teacherOne || '').trim()) {
+      res.status(400).json({ error: 'স্কুলের নাম এবং অন্তত একজন শিক্ষকের নাম লিখুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      schoolName: String(schoolName).trim(),
+      teacherOne: String(teacherOne).trim(),
+      teacherTwo: String(teacherTwo || '').trim(),
+      address: String(address || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().schools.unshift(item);
+    store.persist();
+    res.status(201).json({ school: item });
+  });
+
+  app.delete('/api/union/schools/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
+      return;
+    }
+    state.schools.splice(idx, 1);
+    state.students = state.students.filter((st) => st.schoolId !== req.params.id);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/union/students', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { schoolId, name, className, guardianPhone, photoUrl } = req.body || {};
+    if (!schoolId || !String(name || '').trim() || !String(className || '').trim() || !String(guardianPhone || '').trim()) {
+      res.status(400).json({ error: 'শিক্ষার্থীর নাম, শ্রেণি এবং অভিভাবকের নাম্বার দিন।' });
+      return;
+    }
+    const state = store.getState();
+    const school = state.schools.find((s) => s.id === schoolId && s.unionId === user.unionId);
+    if (!school) {
+      res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      schoolId,
+      name: String(name).trim(),
+      className: String(className).trim(),
+      guardianPhone: normalizePhone(guardianPhone),
+      photoUrl: String(photoUrl || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    state.students.unshift(item);
+    store.persist();
+    res.status(201).json({ student: item });
+  });
+
+  app.delete('/api/union/students/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.students.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'শিক্ষার্থী পাওয়া যায়নি।' });
+      return;
+    }
+    state.students.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Events
+  app.post('/api/union/events', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { title, description, eventDate, photos, isCompleted } = req.body || {};
+    if (!String(title || '').trim() || !String(description || '').trim()) {
+      res.status(400).json({ error: 'ইভেন্টের শিরোনাম ও বিস্তারিত বিবরণ লিখুন।' });
+      return;
+    }
+    const safePhotos = Array.isArray(photos)
+      ? photos.filter((p) => typeof p === 'string' && isSafeImageSource(p)).slice(0, 8)
+      : [];
+
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      title: String(title).trim(),
+      description: String(description).trim(),
+      eventDate: String(eventDate || new Date().toISOString().slice(0, 10)),
+      photos: safePhotos,
+      isCompleted: isCompleted !== undefined ? Boolean(isCompleted) : true,
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().events.unshift(item);
+    store.persist();
+    res.status(201).json({ event: item });
+  });
+
+  app.delete('/api/union/events/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.events.findIndex((e) => e.id === req.params.id && e.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ইভেন্ট পাওয়া যায়নি।' });
+      return;
+    }
+    state.events.splice(idx, 1);
+    // Keep historical transactions or unlink eventId
+    for (const tx of state.transactions) {
+      if (tx.eventId === req.params.id) {
+        tx.eventId = null;
+      }
+    }
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Transactions (Finance)
+  app.post('/api/union/transactions', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { eventId, batchId, txType, category, sourceOrPurpose, remarks, amount, txDate } = req.body || {};
+    if (!String(sourceOrPurpose || '').trim() || Number(amount) <= 0) {
+      res.status(400).json({ error: 'সঠিক খাত/উৎস এবং টাকার পরিমাণ লিখুন।' });
+      return;
+    }
+    const state = store.getState();
+    let validEventId: string | null = null;
+    if (eventId) {
+      const ev = state.events.find((e) => e.id === eventId && e.unionId === user.unionId);
+      if (ev) validEventId = ev.id;
+    }
+    const validCategories = ['event', 'donation', 'monthly_fee', 'other'] as const;
+    const chosenCategory = validCategories.includes(category) ? category : validEventId ? 'event' : 'other';
+
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      eventId: validEventId,
+      batchId: batchId ? String(batchId) : null,
+      txType: txType === 'expense' ? ('expense' as const) : ('income' as const),
+      category: chosenCategory,
+      sourceOrPurpose: String(sourceOrPurpose).trim(),
+      remarks: String(remarks || '').trim(),
+      amount: Math.max(0, Number(amount)),
+      txDate: String(txDate || new Date().toISOString().slice(0, 10)),
+      createdAt: new Date().toISOString(),
+    };
+    state.transactions.unshift(item);
+    store.persist();
+    res.status(201).json({ transaction: item });
+  });
+
+  app.post('/api/union/transactions/batch', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { eventId, category, txDate, entries } = req.body || {};
+    if (!Array.isArray(entries) || entries.length === 0) {
+      res.status(400).json({ error: 'কমপক্ষে একটি আয় অথবা ব্যয়ের হিসাব যুক্ত করুন।' });
+      return;
+    }
+
+    const validEntries = entries
+      .map((entry: { txType?: string; sourceOrPurpose?: string; amount?: number; remarks?: string }) => ({
+        txType: entry?.txType === 'expense' ? ('expense' as const) : ('income' as const),
+        sourceOrPurpose: String(entry?.sourceOrPurpose || '').trim(),
+        remarks: String(entry?.remarks || '').trim(),
+        amount: Math.max(0, Number(entry?.amount) || 0),
+      }))
+      .filter((e) => e.sourceOrPurpose.length > 0 && e.amount > 0);
+
+    if (validEntries.length === 0) {
+      res.status(400).json({ error: 'সঠিক বিবরণ এবং টাকার পরিমাণ লিখুন।' });
+      return;
+    }
+
+    const state = store.getState();
+    let validEventId: string | null = null;
+    if (eventId) {
+      const ev = state.events.find((e) => e.id === eventId && e.unionId === user.unionId);
+      if (ev) validEventId = ev.id;
+    }
+    const validCategories = ['event', 'donation', 'monthly_fee', 'other'] as const;
+    const chosenCategory = validCategories.includes(category) ? category : validEventId ? 'event' : 'other';
+    const batchId = crypto.randomUUID();
+    const dateStr = String(txDate || new Date().toISOString().slice(0, 10));
+    const now = new Date().toISOString();
+
+    const created = validEntries.map((entry) => ({
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      eventId: validEventId,
+      batchId,
+      txType: entry.txType,
+      category: chosenCategory,
+      sourceOrPurpose: entry.sourceOrPurpose,
+      remarks: entry.remarks,
+      amount: entry.amount,
+      txDate: dateStr,
+      createdAt: now,
+    }));
+
+    // Prepend newest batch entries while keeping entry order intuitive
+    for (let i = created.length - 1; i >= 0; i--) {
+      state.transactions.unshift(created[i]);
+    }
+    store.persist();
+    res.status(201).json({ batchId, transactions: created });
+  });
+
+  app.patch('/api/union/transactions/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const tx = state.transactions.find((t) => t.id === req.params.id && t.unionId === user.unionId);
+    if (!tx) {
+      res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.txType === 'income' || req.body?.txType === 'expense') tx.txType = req.body.txType;
+    if (req.body?.sourceOrPurpose !== undefined) tx.sourceOrPurpose = String(req.body.sourceOrPurpose).trim();
+    if (req.body?.remarks !== undefined) tx.remarks = String(req.body.remarks || '').trim();
+    if (req.body?.amount !== undefined) tx.amount = Math.max(0, Number(req.body.amount) || 0);
+    if (req.body?.txDate !== undefined) tx.txDate = String(req.body.txDate).trim();
+    if (req.body?.category !== undefined) {
+      const validCategories = ['event', 'donation', 'monthly_fee', 'other'];
+      if (validCategories.includes(req.body.category)) tx.category = req.body.category;
+    }
+    if (req.body?.eventId !== undefined) {
+      tx.eventId = req.body.eventId || null;
+    }
+    store.persist();
+    res.json({ transaction: tx });
+  });
+
+  app.delete('/api/union/transactions/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const idx = state.transactions.findIndex((t) => t.id === req.params.id && t.unionId === user.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
+      return;
+    }
+    state.transactions.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Union Sub-Admin Management
+  app.patch('/api/union/users/:id/sub-admin', requireUnionManager, (req: AuthedRequest, res) => {
+    const actor = req.currentUser!;
+    const state = store.getState();
+    const target = state.users.find((u) => u.id === req.params.id && u.unionId === actor.unionId);
+    if (!target) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    if (target.role === 'union_admin') {
+      res.status(400).json({ error: 'মূল ইউনিয়ন এডমিনের রোল পরিবর্তন করা যাবে না।' });
+      return;
+    }
+    target.role = req.body?.makeSubAdmin ? 'sub_admin' : 'user';
+    store.persist();
+    res.json({ user: store.sanitizeUser(target) });
+  });
+
+  // --------------------------------------------------------------------------
+  // COMPLETELY SEPARATE MAIN ADMIN PANEL ROUTES (/api/main-admin/*)
+  // --------------------------------------------------------------------------
+
+  app.get('/api/main-admin/status', (req, res) => {
+    const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
+    const state = store.getState();
+    const claimed = Boolean(envPasscode) || Boolean(state.mainAdminPasscodeHash);
+    const token = req.cookies?.[ADMIN_COOKIE_NAME] as string | undefined;
+    const authed = verifyToken(token, 'main_admin') !== null;
+    res.json({
+      claimed,
+      envConfigured: Boolean(envPasscode),
+      authenticated: authed,
+      supabaseConnected: store.isSupabaseConnected(),
+    });
+  });
+
+  app.post('/api/main-admin/claim', (req, res) => {
+    const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
+    const state = store.getState();
+    if (envPasscode || state.mainAdminPasscodeHash) {
+      res.status(409).json({ error: 'মেইন এডমিন পাসওয়ার্ড ইতিমধ্যে সেট করা হয়েছে।' });
+      return;
+    }
+    const { passcode } = req.body || {};
+    if (!passcode || String(passcode).length < 6) {
+      res.status(400).json({ error: 'কমপক্ষে ৬ অক্ষরের শক্তিশালী পাসওয়ার্ড দিন।' });
+      return;
+    }
+    state.mainAdminPasscodeHash = hashPassword(String(passcode));
+    store.persist();
+
+    const token = signToken({
+      sub: 'main_admin',
+      type: 'main_admin',
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(res, ADMIN_COOKIE_NAME, token, 7 * 24 * 60 * 60 * 1000);
+    res.status(201).json({ ok: true });
+  });
+
+  app.post('/api/main-admin/login', (req, res) => {
+    const { passcode } = req.body || {};
+    if (!passcode) {
+      res.status(400).json({ error: 'পাসওয়ার্ড দিন।' });
+      return;
+    }
+    const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
+    const state = store.getState();
+
+    let valid = false;
+    if (envPasscode) {
+      const a = Buffer.from(String(passcode));
+      const b = Buffer.from(envPasscode);
+      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    } else if (state.mainAdminPasscodeHash) {
+      valid = verifyPassword(String(passcode), state.mainAdminPasscodeHash);
+    } else {
+      res.status(400).json({ error: 'প্রথমে মেইন এডমিন পাসওয়ার্ড সেটআপ করুন।' });
+      return;
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'মেইন এডমিন পাসওয়ার্ড সঠিক নয়।' });
+      return;
+    }
+
+    const token = signToken({
+      sub: 'main_admin',
+      type: 'main_admin',
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+    setSessionCookie(res, ADMIN_COOKIE_NAME, token, 7 * 24 * 60 * 60 * 1000);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/main-admin/logout', (_req, res) => {
+    clearSessionCookie(res, ADMIN_COOKIE_NAME);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/main-admin/overview', requireMainAdminAuth, async (_req, res) => {
+    const state = store.getState();
+    const rankings = store.computeUnionRankings();
+    const totalSchools = state.schools.length;
+    const totalStudents = state.students.length;
+    const totalMembers = state.members.length;
+    const totalEvents = state.events.length;
+    const totalMeetings = state.meetings.length;
+    const totalUsers = state.users.length;
+    const totalIncome = state.transactions
+      .filter((t) => t.txType === 'income')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const totalExpense = state.transactions
+      .filter((t) => t.txType === 'expense')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const supabaseStorage = await store.getSupabaseStorageMetrics();
+
+    res.json({
+      globalSettings: state.globalSettings,
+      sliderImages: state.sliderImages,
+      committeeDirectors: state.committeeDirectors,
+      unions: state.unions,
+      rankings,
+      passwordResetRequests: state.passwordResetRequests,
+      supabaseStorage,
+      totals: {
+        unionsCount: state.unions.length,
+        claimedUnionsCount: state.unions.filter((u) => u.isClaimed).length,
+        totalSchools,
+        totalStudents,
+        totalMembers,
+        totalEvents,
+        totalMeetings,
+        totalUsers,
+        totalIncome,
+        totalExpense,
+        totalBalance: totalIncome - totalExpense,
+        pendingResets: state.passwordResetRequests.filter((r) => r.status === 'pending').length,
+      },
+    });
+  });
+
+  app.get('/api/main-admin/unions/:id', requireMainAdminAuth, (req, res) => {
+    const dashboard = store.getUnionDashboard(req.params.id);
+    if (!dashboard) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    res.json(dashboard);
+  });
+
+  // Main Admin: Update Union Basic Info & Contacts
+  app.patch('/api/main-admin/unions/:unionId', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { name, logoUrl, contactFacebook, contactWhatsapp, contactEmergency } = req.body || {};
+    if (name !== undefined) {
+      const trimmed = String(name).trim();
+      if (!trimmed) {
+        res.status(400).json({ error: 'ইউনিয়নের নাম খালি রাখা যাবে না।' });
+        return;
+      }
+      union.name = trimmed;
+    }
+    if (logoUrl !== undefined) {
+      const logoStr = String(logoUrl).trim();
+      if (logoStr && !isSafeImageSource(logoStr)) {
+        res.status(400).json({ error: 'লোগো ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      union.logoUrl = logoStr || union.logoUrl;
+    }
+    if (contactFacebook !== undefined) {
+      const fbStr = String(contactFacebook).trim();
+      if (fbStr && !isSafeHttpUrl(fbStr)) {
+        res.status(400).json({ error: 'ফেসবুক লিংকটি সঠিক http/https ইউআরএল হতে হবে।' });
+        return;
+      }
+      union.contactFacebook = fbStr;
+    }
+    if (contactWhatsapp !== undefined) union.contactWhatsapp = normalizePhone(contactWhatsapp);
+    if (contactEmergency !== undefined) union.contactEmergency = normalizePhone(contactEmergency);
+    store.persist();
+    res.json({ union });
+  });
+
+  // Main Admin: Union Members CRUD
+  app.post('/api/main-admin/unions/:unionId/members', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { name, designation, bloodGroup, phone, photoUrl } = req.body || {};
+    if (!String(name || '').trim() || !String(designation || '').trim() || !String(phone || '').trim()) {
+      res.status(400).json({ error: 'সদস্যের নাম, পদবী এবং মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      name: String(name).trim(),
+      designation: String(designation).trim(),
+      bloodGroup: String(bloodGroup || 'O+').trim(),
+      phone: normalizePhone(phone),
+      photoUrl: String(photoUrl || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    state.members.unshift(item);
+    store.persist();
+    res.status(201).json({ member: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/members/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.members.find((m) => m.id === req.params.id && m.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.name !== undefined) item.name = String(req.body.name).trim() || item.name;
+    if (req.body?.designation !== undefined) item.designation = String(req.body.designation).trim() || item.designation;
+    if (req.body?.bloodGroup !== undefined) item.bloodGroup = String(req.body.bloodGroup).trim() || item.bloodGroup;
+    if (req.body?.phone !== undefined) item.phone = normalizePhone(req.body.phone) || item.phone;
+    if (req.body?.photoUrl !== undefined) {
+      const pUrl = String(req.body.photoUrl).trim();
+      if (pUrl && !isSafeImageSource(pUrl)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      item.photoUrl = pUrl;
+    }
+    store.persist();
+    res.json({ member: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/members/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.members.findIndex((m) => m.id === req.params.id && m.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
+      return;
+    }
+    state.members.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Schools & Students CRUD
+  app.post('/api/main-admin/unions/:unionId/schools', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { schoolName, teacherOne, teacherTwo, address } = req.body || {};
+    if (!String(schoolName || '').trim() || !String(teacherOne || '').trim()) {
+      res.status(400).json({ error: 'স্কুলের নাম এবং অন্তত একজন শিক্ষকের নাম লিখুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      schoolName: String(schoolName).trim(),
+      teacherOne: String(teacherOne).trim(),
+      teacherTwo: String(teacherTwo || '').trim(),
+      address: String(address || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    state.schools.unshift(item);
+    store.persist();
+    res.status(201).json({ school: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.schools.find((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.schoolName !== undefined) item.schoolName = String(req.body.schoolName).trim() || item.schoolName;
+    if (req.body?.teacherOne !== undefined) item.teacherOne = String(req.body.teacherOne).trim() || item.teacherOne;
+    if (req.body?.teacherTwo !== undefined) item.teacherTwo = String(req.body.teacherTwo).trim();
+    if (req.body?.address !== undefined) item.address = String(req.body.address).trim();
+    store.persist();
+    res.json({ school: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
+      return;
+    }
+    state.schools.splice(idx, 1);
+    state.students = state.students.filter((st) => st.schoolId !== req.params.id);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/main-admin/unions/:unionId/students', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const { schoolId, name, className, guardianPhone, photoUrl } = req.body || {};
+    if (!schoolId || !String(name || '').trim() || !String(className || '').trim() || !String(guardianPhone || '').trim()) {
+      res.status(400).json({ error: 'শিক্ষার্থীর নাম, শ্রেণি এবং অভিভাবকের নাম্বার দিন।' });
+      return;
+    }
+    const school = state.schools.find((s) => s.id === schoolId && s.unionId === req.params.unionId);
+    if (!school) {
+      res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: req.params.unionId,
+      schoolId,
+      name: String(name).trim(),
+      className: String(className).trim(),
+      guardianPhone: normalizePhone(guardianPhone),
+      photoUrl: String(photoUrl || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    state.students.unshift(item);
+    store.persist();
+    res.status(201).json({ student: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/students/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.students.find((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'শিক্ষার্থী পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.schoolId !== undefined) {
+      const targetSchool = state.schools.find((s) => s.id === req.body.schoolId && s.unionId === req.params.unionId);
+      if (targetSchool) item.schoolId = targetSchool.id;
+    }
+    if (req.body?.name !== undefined) item.name = String(req.body.name).trim() || item.name;
+    if (req.body?.className !== undefined) item.className = String(req.body.className).trim() || item.className;
+    if (req.body?.guardianPhone !== undefined) item.guardianPhone = normalizePhone(req.body.guardianPhone) || item.guardianPhone;
+    if (req.body?.photoUrl !== undefined) {
+      const pUrl = String(req.body.photoUrl).trim();
+      if (pUrl && !isSafeImageSource(pUrl)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      item.photoUrl = pUrl;
+    }
+    store.persist();
+    res.json({ student: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/students/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.students.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'শিক্ষার্থী পাওয়া যায়নি।' });
+      return;
+    }
+    state.students.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Events CRUD
+  app.post('/api/main-admin/unions/:unionId/events', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { title, description, eventDate, photos, isCompleted } = req.body || {};
+    if (!String(title || '').trim() || !String(description || '').trim()) {
+      res.status(400).json({ error: 'ইভেন্টের শিরোনাম ও বিবরণ লিখুন।' });
+      return;
+    }
+    const safePhotos = Array.isArray(photos)
+      ? photos.filter((p) => typeof p === 'string' && isSafeImageSource(p)).slice(0, 8)
+      : [];
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      title: String(title).trim(),
+      description: String(description).trim(),
+      eventDate: String(eventDate || new Date().toISOString().slice(0, 10)),
+      photos: safePhotos,
+      isCompleted: isCompleted !== undefined ? Boolean(isCompleted) : true,
+      createdAt: new Date().toISOString(),
+    };
+    state.events.unshift(item);
+    store.persist();
+    res.status(201).json({ event: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/events/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.events.find((e) => e.id === req.params.id && e.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'ইভেন্ট পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title).trim() || item.title;
+    if (req.body?.description !== undefined) item.description = String(req.body.description).trim() || item.description;
+    if (req.body?.eventDate !== undefined) item.eventDate = String(req.body.eventDate).trim() || item.eventDate;
+    if (req.body?.isCompleted !== undefined) item.isCompleted = Boolean(req.body.isCompleted);
+    if (Array.isArray(req.body?.photos)) {
+      item.photos = req.body.photos.filter((p: unknown) => typeof p === 'string' && isSafeImageSource(p)).slice(0, 8);
+    }
+    store.persist();
+    res.json({ event: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/events/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.events.findIndex((e) => e.id === req.params.id && e.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ইভেন্ট পাওয়া যায়নি।' });
+      return;
+    }
+    state.events.splice(idx, 1);
+    for (const tx of state.transactions) {
+      if (tx.eventId === req.params.id) {
+        tx.eventId = null;
+      }
+    }
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Finance Transactions CRUD
+  app.post('/api/main-admin/unions/:unionId/transactions', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { eventId, batchId, txType, category, sourceOrPurpose, remarks, amount, txDate } = req.body || {};
+    if (!String(sourceOrPurpose || '').trim() || Number(amount) <= 0) {
+      res.status(400).json({ error: 'সঠিক খাত/উৎস এবং টাকার পরিমাণ লিখুন।' });
+      return;
+    }
+    let validEventId: string | null = null;
+    if (eventId) {
+      const ev = state.events.find((e) => e.id === eventId && e.unionId === union.id);
+      if (ev) validEventId = ev.id;
+    }
+    const validCategories = ['event', 'donation', 'monthly_fee', 'other'] as const;
+    const chosenCategory = validCategories.includes(category) ? category : validEventId ? 'event' : 'other';
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      eventId: validEventId,
+      batchId: batchId ? String(batchId) : null,
+      txType: txType === 'expense' ? ('expense' as const) : ('income' as const),
+      category: chosenCategory,
+      sourceOrPurpose: String(sourceOrPurpose).trim(),
+      remarks: String(remarks || '').trim(),
+      amount: Math.max(0, Number(amount)),
+      txDate: String(txDate || new Date().toISOString().slice(0, 10)),
+      createdAt: new Date().toISOString(),
+    };
+    state.transactions.unshift(item);
+    store.persist();
+    res.status(201).json({ transaction: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/transactions/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const tx = state.transactions.find((t) => t.id === req.params.id && t.unionId === req.params.unionId);
+    if (!tx) {
+      res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.txType === 'income' || req.body?.txType === 'expense') tx.txType = req.body.txType;
+    if (req.body?.sourceOrPurpose !== undefined) tx.sourceOrPurpose = String(req.body.sourceOrPurpose).trim() || tx.sourceOrPurpose;
+    if (req.body?.remarks !== undefined) tx.remarks = String(req.body.remarks || '').trim();
+    if (req.body?.amount !== undefined) tx.amount = Math.max(0, Number(req.body.amount) || 0);
+    if (req.body?.txDate !== undefined) tx.txDate = String(req.body.txDate).trim();
+    if (req.body?.category !== undefined) {
+      const validCategories = ['event', 'donation', 'monthly_fee', 'other'];
+      if (validCategories.includes(req.body.category)) tx.category = req.body.category;
+    }
+    if (req.body?.eventId !== undefined) tx.eventId = req.body.eventId || null;
+    store.persist();
+    res.json({ transaction: tx });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/transactions/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.transactions.findIndex((t) => t.id === req.params.id && t.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
+      return;
+    }
+    state.transactions.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Meetings CRUD
+  app.post('/api/main-admin/unions/:unionId/meetings', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { title, scheduleType, meetingDate, meetingTime, venue, agenda, isCompleted } = req.body || {};
+    if (!String(title || '').trim() || !String(meetingDate || '').trim() || !String(venue || '').trim()) {
+      res.status(400).json({ error: 'শিরোনাম, তারিখ এবং স্থান উল্লেখ করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      title: String(title).trim(),
+      scheduleType: scheduleType === 'event' ? ('event' as const) : ('meeting' as const),
+      meetingDate: String(meetingDate).trim(),
+      meetingTime: String(meetingTime || '').trim(),
+      venue: String(venue).trim(),
+      agenda: String(agenda || '').trim(),
+      isCompleted: Boolean(isCompleted),
+      createdAt: new Date().toISOString(),
+    };
+    state.meetings.unshift(item);
+    store.persist();
+    res.status(201).json({ meeting: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/meetings/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.meetings.find((m) => m.id === req.params.id && m.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title).trim() || item.title;
+    if (req.body?.scheduleType === 'meeting' || req.body?.scheduleType === 'event') item.scheduleType = req.body.scheduleType;
+    if (req.body?.meetingDate !== undefined) item.meetingDate = String(req.body.meetingDate).trim() || item.meetingDate;
+    if (req.body?.meetingTime !== undefined) item.meetingTime = String(req.body.meetingTime).trim();
+    if (req.body?.venue !== undefined) item.venue = String(req.body.venue).trim() || item.venue;
+    if (req.body?.agenda !== undefined) item.agenda = String(req.body.agenda).trim();
+    if (req.body?.isCompleted !== undefined) item.isCompleted = Boolean(req.body.isCompleted);
+    store.persist();
+    res.json({ meeting: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/meetings/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.meetings.findIndex((m) => m.id === req.params.id && m.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
+      return;
+    }
+    state.meetings.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Gallery CRUD
+  app.post('/api/main-admin/unions/:unionId/gallery', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { imageUrl, caption } = req.body || {};
+    if (!String(imageUrl || '').trim() || !isSafeImageSource(String(imageUrl))) {
+      res.status(400).json({ error: 'সঠিক ছবি আপলোড করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      imageUrl: String(imageUrl).trim(),
+      caption: String(caption || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    state.gallery.unshift(item);
+    store.persist();
+    res.status(201).json({ item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/gallery/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.gallery.find((g) => g.id === req.params.id && g.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'ছবি পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.caption !== undefined) item.caption = String(req.body.caption).trim();
+    if (req.body?.imageUrl !== undefined) {
+      const img = String(req.body.imageUrl).trim();
+      if (!img || !isSafeImageSource(img)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      item.imageUrl = img;
+    }
+    store.persist();
+    res.json({ item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/gallery/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.gallery.findIndex((g) => g.id === req.params.id && g.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ছবি পাওয়া যায়নি।' });
+      return;
+    }
+    state.gallery.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Policies CRUD
+  app.post('/api/main-admin/unions/:unionId/policies', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { title, description, stepNumber } = req.body || {};
+    if (!String(title || '').trim() || !String(description || '').trim()) {
+      res.status(400).json({ error: 'শিরোনাম ও বিবরণ লিখুন।' });
+      return;
+    }
+    const count = state.policies.filter((p) => p.unionId === union.id).length;
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      stepNumber: Number(stepNumber) || count + 1,
+      title: String(title).trim(),
+      description: String(description).trim(),
+    };
+    state.policies.push(item);
+    store.persist();
+    res.status(201).json({ policy: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/policies/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.policies.find((p) => p.id === req.params.id && p.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'নীতিমালা পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.title !== undefined) item.title = String(req.body.title).trim() || item.title;
+    if (req.body?.description !== undefined) item.description = String(req.body.description).trim() || item.description;
+    if (req.body?.stepNumber !== undefined) item.stepNumber = Number(req.body.stepNumber) || item.stepNumber;
+    store.persist();
+    res.json({ policy: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/policies/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.policies.findIndex((p) => p.id === req.params.id && p.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'নীতিমালা পাওয়া যায়নি।' });
+      return;
+    }
+    state.policies.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Monthly Fees CRUD
+  app.post('/api/main-admin/unions/:unionId/monthly-fees', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { memberName, phone, monthName, year, amount, status } = req.body || {};
+    if (!String(memberName || '').trim() || !String(monthName || '').trim()) {
+      res.status(400).json({ error: 'সদস্যের নাম ও মাস নির্বাচন করুন।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      memberName: String(memberName).trim(),
+      phone: normalizePhone(phone || ''),
+      monthName: String(monthName).trim(),
+      year: Number(year) || new Date().getFullYear(),
+      amount: Math.max(0, Number(amount) || 0),
+      status: status === 'paid' ? ('paid' as const) : ('due' as const),
+      updatedAt: new Date().toISOString(),
+    };
+    state.monthlyFees.unshift(item);
+    store.persist();
+    res.status(201).json({ fee: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/monthly-fees/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const item = state.monthlyFees.find((f) => f.id === req.params.id && f.unionId === req.params.unionId);
+    if (!item) {
+      res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.memberName !== undefined) item.memberName = String(req.body.memberName).trim() || item.memberName;
+    if (req.body?.phone !== undefined) item.phone = normalizePhone(req.body.phone);
+    if (req.body?.monthName !== undefined) item.monthName = String(req.body.monthName).trim() || item.monthName;
+    if (req.body?.year !== undefined) item.year = Number(req.body.year) || item.year;
+    if (req.body?.amount !== undefined) item.amount = Math.max(0, Number(req.body.amount) || 0);
+    if (req.body?.status === 'paid' || req.body?.status === 'due') item.status = req.body.status;
+    item.updatedAt = new Date().toISOString();
+    store.persist();
+    res.json({ fee: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/monthly-fees/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.monthlyFees.findIndex((f) => f.id === req.params.id && f.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    state.monthlyFees.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Registered Users Edit & Delete
+  app.patch('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const user = state.users.find((u) => u.id === req.params.id && u.unionId === req.params.unionId);
+    if (!user) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.name !== undefined) user.name = String(req.body.name).trim() || user.name;
+    if (req.body?.designation !== undefined) user.designation = String(req.body.designation).trim();
+    if (req.body?.phone !== undefined) {
+      const nextPhone = normalizePhone(req.body.phone);
+      if (nextPhone && nextPhone !== user.phone) {
+        const conflict = state.users.find((u) => u.phone === nextPhone && u.id !== user.id);
+        if (conflict) {
+          res.status(409).json({ error: 'এই মোবাইল নাম্বারটি অন্য একটি অ্যাকাউন্টে ব্যবহৃত হচ্ছে।' });
+          return;
+        }
+        user.phone = nextPhone;
+      }
+    }
+    if (req.body?.role === 'union_admin' || req.body?.role === 'sub_admin' || req.body?.role === 'user') {
+      user.role = req.body.role;
+    }
+    if (req.body?.isBlocked !== undefined) user.isBlocked = Boolean(req.body.isBlocked);
+    store.persist();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.users.findIndex((u) => u.id === req.params.id && u.unionId === req.params.unionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    state.users.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/main-admin/unions/:id/toggle-block', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.id);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    union.isBlocked = !union.isBlocked;
+    store.persist();
+    res.json({ union });
+  });
+
+  // Main Admin: Complete Users & Admins Directory across all 13 unions
+  app.get('/api/main-admin/users', requireMainAdminAuth, (_req, res) => {
+    const state = store.getState();
+    const unionMap = new Map(state.unions.map((u) => [u.id, u]));
+    const users = state.users
+      .map((u) => {
+        const union = unionMap.get(u.unionId);
+        const { passwordHash, encryptedCredential, ...safeFields } = u;
+        return {
+          ...safeFields,
+          photoUrl: u.photoUrl || '',
+          unionName: union?.name || u.unionId,
+          unionSerialNo: union?.serialNo ?? 99,
+          hasPasswordSet: Boolean(passwordHash),
+          passwordVisible: decryptCredential(encryptedCredential),
+        };
+      })
+      .sort((a, b) => {
+        if (a.unionSerialNo !== b.unionSerialNo) return a.unionSerialNo - b.unionSerialNo;
+        const order = { union_admin: 0, sub_admin: 1, user: 2 } as const;
+        return (order[a.role] ?? 3) - (order[b.role] ?? 3);
+      });
+    res.json({ users });
+  });
+
+  app.post('/api/main-admin/users', requireMainAdminAuth, (req, res) => {
+    const { unionId, name, designation, phone, photoUrl, role, password } = req.body || {};
+    const cleanPhone = normalizePhone(phone);
+    const cleanName = String(name || '').trim();
+    const cleanPhoto = String(photoUrl || '').trim();
+    if (!unionId || !cleanName || !cleanPhone || !password) {
+      res.status(400).json({ error: 'ইউনিয়ন, নাম, মোবাইল নাম্বার এবং পাসওয়ার্ড দিন।' });
+      return;
+    }
+    if (String(password).length < 6) {
+      res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    if (state.users.some((u) => u.phone === cleanPhone)) {
+      res.status(409).json({ error: 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।' });
+      return;
+    }
+    const chosenRole =
+      role === 'union_admin' || role === 'sub_admin' || role === 'user' ? role : 'user';
+    if (chosenRole === 'union_admin') {
+      union.isClaimed = true;
+    }
+    const newUser: StoredUser = {
+      id: crypto.randomUUID(),
+      unionId,
+      name: cleanName,
+      designation: String(designation || (chosenRole === 'union_admin' ? 'ইউনিয়ন এডমিন' : 'ইউনিয়ন সদস্য')).trim(),
+      phone: cleanPhone,
+      photoUrl: cleanPhoto,
+      passwordHash: hashPassword(String(password)),
+      encryptedCredential: encryptCredential(String(password)),
+      role: chosenRole,
+      isBlocked: false,
+      createdAt: new Date().toISOString(),
+    };
+    state.users.push(newUser);
+    store.persist();
+    res.status(201).json({ user: store.sanitizeUser(newUser) });
+  });
+
+  app.patch('/api/main-admin/users/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const user = state.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    const { name, designation, phone, photoUrl, role, isBlocked, newPassword, unionId } = req.body || {};
+    if (name !== undefined && String(name).trim()) user.name = String(name).trim();
+    if (designation !== undefined) user.designation = String(designation).trim();
+    if (unionId !== undefined) {
+      const targetUnion = state.unions.find((u) => u.id === unionId);
+      if (targetUnion) user.unionId = targetUnion.id;
+    }
+    if (phone !== undefined) {
+      const nextPhone = normalizePhone(phone);
+      if (!nextPhone) {
+        res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+        return;
+      }
+      const conflict = state.users.find((u) => u.phone === nextPhone && u.id !== user.id);
+      if (conflict) {
+        res.status(409).json({ error: 'এই মোবাইল নাম্বারটি অন্য একটি অ্যাকাউন্টে ব্যবহৃত হচ্ছে।' });
+        return;
+      }
+      user.phone = nextPhone;
+    }
+    if (photoUrl !== undefined) {
+      const cleanPhoto = String(photoUrl).trim();
+      if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      user.photoUrl = cleanPhoto;
+    }
+    if (role === 'union_admin' || role === 'sub_admin' || role === 'user') {
+      user.role = role;
+    }
+    if (isBlocked !== undefined) user.isBlocked = Boolean(isBlocked);
+    if (newPassword !== undefined && String(newPassword).trim()) {
+      const pwd = String(newPassword).trim();
+      if (pwd.length < 6) {
+        res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+        return;
+      }
+      user.passwordHash = hashPassword(pwd);
+      user.encryptedCredential = encryptCredential(pwd);
+    }
+    store.persist();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.delete('/api/main-admin/users/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.users.findIndex((u) => u.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    state.users.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/main-admin/users/:id/toggle-block', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const user = state.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    user.isBlocked = !user.isBlocked;
+    store.persist();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.post('/api/main-admin/password-resets/:id/resolve', requireMainAdminAuth, (req, res) => {
+    const { newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 6) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    const state = store.getState();
+    const resetReq = state.passwordResetRequests.find((r) => r.id === req.params.id);
+    if (!resetReq) {
+      res.status(404).json({ error: 'রিকোয়েস্ট পাওয়া যায়নি।' });
+      return;
+    }
+    const user = state.users.find((u) => u.id === resetReq.userId);
+    if (!user) {
+      res.status(404).json({ error: 'সংশ্লিষ্ট ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    user.passwordHash = hashPassword(String(newPassword));
+    user.encryptedCredential = encryptCredential(String(newPassword));
+    resetReq.status = 'completed';
+    resetReq.resolvedAt = new Date().toISOString();
+    store.persist();
+    res.json({ request: resetReq });
+  });
+
+  // Slider Management
+  app.post('/api/main-admin/slider', requireMainAdminAuth, (req, res) => {
+    const { imageUrl, caption } = req.body || {};
+    if (!String(imageUrl || '').trim() || !isSafeImageSource(String(imageUrl))) {
+      res.status(400).json({ error: 'সঠিক ছবির লিংক বা ফাইল দিন।' });
+      return;
+    }
+    const slide = {
+      id: crypto.randomUUID(),
+      imageUrl: String(imageUrl).trim(),
+      caption: String(caption || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    store.getState().sliderImages.push(slide);
+    store.persist();
+    res.status(201).json({ slide });
+  });
+
+  app.delete('/api/main-admin/slider/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.sliderImages.findIndex((s) => s.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'স্লাইড পাওয়া যায়নি।' });
+      return;
+    }
+    state.sliderImages.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  // Global App Settings & Developer Info
+  app.patch('/api/main-admin/settings', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const gs = state.globalSettings;
+    const { appName, appLogoUrl, adminWhatsapp, developer } = req.body || {};
+
+    if (appName !== undefined && String(appName).trim()) gs.appName = String(appName).trim();
+    if (appLogoUrl !== undefined && String(appLogoUrl).trim()) {
+      if (!isSafeImageSource(String(appLogoUrl))) {
+        res.status(400).json({ error: 'লোগোর ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      gs.appLogoUrl = String(appLogoUrl).trim();
+    }
+    if (adminWhatsapp !== undefined) gs.adminWhatsapp = normalizePhone(adminWhatsapp) || gs.adminWhatsapp;
+
+    if (developer && typeof developer === 'object') {
+      if (developer.name !== undefined) gs.developer.name = String(developer.name).trim();
+      if (developer.role !== undefined) gs.developer.role = String(developer.role).trim();
+      if (developer.photoUrl !== undefined && isSafeImageSource(String(developer.photoUrl))) {
+        gs.developer.photoUrl = String(developer.photoUrl).trim();
+      }
+      const socialKeys = ['facebook', 'whatsapp', 'telegram', 'linkedin', 'twitter', 'portfolio'] as const;
+      for (const key of socialKeys) {
+        if (developer[key] !== undefined && isSafeHttpUrl(String(developer[key]))) {
+          gs.developer[key] = String(developer[key]).trim();
+        }
+      }
+    }
+    store.persist();
+    res.json({ globalSettings: gs });
+  });
+
+  // Committee Directors CRUD
+  app.post('/api/main-admin/directors', requireMainAdminAuth, (req, res) => {
+    const { name, role, photoUrl, whatsapp } = req.body || {};
+    if (!String(name || '').trim() || !String(role || '').trim()) {
+      res.status(400).json({ error: 'নাম ও পদবী লিখুন।' });
+      return;
+    }
+    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const director = {
+      id: crypto.randomUUID(),
+      name: String(name).trim(),
+      role: String(role).trim(),
+      photoUrl: String(photoUrl || '').trim(),
+      whatsapp: normalizePhone(whatsapp || ''),
+    };
+    store.getState().committeeDirectors.push(director);
+    store.persist();
+    res.status(201).json({ director });
+  });
+
+  app.delete('/api/main-admin/directors/:id', requireMainAdminAuth, (req, res) => {
+    const state = store.getState();
+    const idx = state.committeeDirectors.findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'পরিচালক পাওয়া যায়নি।' });
+      return;
+    }
+    state.committeeDirectors.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/main-admin/supabase-sql', requireMainAdminAuth, (_req, res) => {
+    const sqlPath = path.resolve(process.cwd(), 'supabase_schema.sql');
+    if (fs.existsSync(sqlPath)) {
+      res.json({ sql: fs.readFileSync(sqlPath, 'utf8') });
+      return;
+    }
+    res.json({ sql: '' });
+  });
+
+  app.get('/api/main-admin/supabase-status', requireMainAdminAuth, async (_req, res) => {
+    const result = await store.testSupabaseTables();
+    const metrics = await store.getSupabaseStorageMetrics();
+    res.json({ ...result, metrics });
+  });
+
+  app.post('/api/main-admin/supabase-sync', requireMainAdminAuth, async (_req, res) => {
+    const result = await store.syncToSupabase();
+    const metrics = await store.getSupabaseStorageMetrics();
+    if (!result.ok) {
+      res.status(400).json({ error: result.message, metrics });
+      return;
+    }
+    res.json({ ...result, metrics });
+  });
+
+  // Hydrate initial store state from Supabase if configured
+  await store.initSupabase();
+
+  // --------------------------------------------------------------------------
+  // VITE / STATIC SERVING
+  // --------------------------------------------------------------------------
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Bagishik server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

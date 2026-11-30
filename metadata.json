@@ -1,0 +1,6 @@
+{
+  "name": "বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)",
+  "description": "বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক) এর অফিশিয়াল ইউনিয়ন ব্যবস্থাপনা, সদস্য, স্কুল, ইভেন্ট ও অর্থনৈতিক হিসাব ওয়েব অ্যাপ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
