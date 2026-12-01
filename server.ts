@@ -11,10 +11,12 @@ import {
   hashPassword,
   isSafeHttpUrl,
   isSafeImageSource,
+  type StoredAttendanceTeacher,
   type StoredUser,
   store,
   verifyPassword,
 } from './src/server/store.ts';
+import type { AttendanceStatus, TeacherApprovalStatus } from './src/types/bagishik.ts';
 
 const PORT = 3000;
 const USER_COOKIE_NAME = 'bagishik_session';
@@ -1051,6 +1053,7 @@ async function startServer() {
     res.json({
       claimed,
       envConfigured: Boolean(envPasscode),
+      hasCustomHash: Boolean(state.mainAdminPasscodeHash),
       authenticated: authed,
       supabaseConnected: store.isSupabaseConnected(),
     });
@@ -1090,12 +1093,12 @@ async function startServer() {
     const state = store.getState();
 
     let valid = false;
-    if (envPasscode) {
+    if (state.mainAdminPasscodeHash) {
+      valid = verifyPassword(String(passcode), state.mainAdminPasscodeHash);
+    } else if (envPasscode) {
       const a = Buffer.from(String(passcode));
       const b = Buffer.from(envPasscode);
       valid = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (state.mainAdminPasscodeHash) {
-      valid = verifyPassword(String(passcode), state.mainAdminPasscodeHash);
     } else {
       res.status(400).json({ error: 'প্রথমে মেইন এডমিন পাসওয়ার্ড সেটআপ করুন।' });
       return;
@@ -1115,12 +1118,54 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/main-admin/change-password', requireMainAdminAuth, (req, res) => {
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+    const cur = String(currentPassword || '');
+    const next = String(newPassword || '').trim();
+    const confirm = String(confirmPassword || '').trim();
+
+    if (!cur || !next || !confirm) {
+      res.status(400).json({ error: 'বর্তমান ও নতুন পাসওয়ার্ডের সকল ঘর পূরণ করুন।' });
+      return;
+    }
+    if (next.length < 6) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    if (next !== confirm) {
+      res.status(400).json({ error: 'নতুন পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি।' });
+      return;
+    }
+
+    const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
+    const state = store.getState();
+
+    let currentValid = false;
+    if (state.mainAdminPasscodeHash) {
+      currentValid = verifyPassword(cur, state.mainAdminPasscodeHash);
+    } else if (envPasscode) {
+      const a = Buffer.from(cur);
+      const b = Buffer.from(envPasscode);
+      currentValid = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+
+    if (!currentValid) {
+      res.status(401).json({ error: 'বর্তমান মেইন এডমিন পাসওয়ার্ড সঠিক নয়।' });
+      return;
+    }
+
+    state.mainAdminPasscodeHash = hashPassword(next);
+    store.persist();
+    res.json({ ok: true, message: 'মেইন এডমিন পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!' });
+  });
+
   app.post('/api/main-admin/logout', (_req, res) => {
     clearSessionCookie(res, ADMIN_COOKIE_NAME);
     res.json({ ok: true });
   });
 
   app.get('/api/main-admin/overview', requireMainAdminAuth, async (_req, res) => {
+    await store.pullAttendanceFromSupabase();
     const state = store.getState();
     const rankings = store.computeUnionRankings();
     const totalSchools = state.schools.length;
@@ -1158,6 +1203,11 @@ async function startServer() {
         totalExpense,
         totalBalance: totalIncome - totalExpense,
         pendingResets: state.passwordResetRequests.filter((r) => r.status === 'pending').length,
+        pendingTeacherApprovals: state.attendanceTeachers.filter(
+          (t) => t.approvalStatus === 'pending'
+        ).length,
+        totalAttendanceTeachers: state.attendanceTeachers.length,
+        totalAttendanceRecords: state.attendanceRecords.length,
       },
     });
   });
@@ -2116,6 +2166,340 @@ async function startServer() {
       return;
     }
     res.json({ ...result, metrics });
+  });
+
+  // --------------------------------------------------------------------------
+  // MAIN ADMIN: ATTENDANCE TEACHERS APPROVAL & MONTHLY ATTENDANCE REGISTER
+  // --------------------------------------------------------------------------
+
+  app.get('/api/main-admin/attendance/teachers', requireMainAdminAuth, async (_req, res) => {
+    await store.pullAttendanceFromSupabase();
+    const state = store.getState();
+    const unionMap = new Map(state.unions.map((u) => [u.id, u]));
+    const schoolMap = new Map(state.schools.map((s) => [s.id, s]));
+
+    const teachers = state.attendanceTeachers
+      .map((t) => {
+        const union = unionMap.get(t.unionId);
+        const school = schoolMap.get(t.schoolId);
+        const { passwordHash, encryptedCredential, ...safeFields } = t;
+        return {
+          ...safeFields,
+          photoUrl: t.photoUrl || '',
+          unionName: union?.name || t.unionId,
+          schoolName: school?.schoolName || t.schoolId,
+          hasPasswordSet: Boolean(passwordHash),
+          passwordVisible: decryptCredential(encryptedCredential),
+        };
+      })
+      .sort((a, b) => {
+        const rank = { pending: 0, approved: 1, rejected: 2 } as const;
+        const diff = (rank[a.approvalStatus] ?? 3) - (rank[b.approvalStatus] ?? 3);
+        if (diff !== 0) return diff;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+
+    res.json({
+      teachers,
+      unions: state.unions,
+      schools: state.schools,
+    });
+  });
+
+  app.post('/api/main-admin/attendance/teachers', requireMainAdminAuth, async (req, res) => {
+    const {
+      unionId,
+      schoolId,
+      name,
+      displayName,
+      phone,
+      designation,
+      gender,
+      bloodGroup,
+      photoUrl,
+      password,
+      approvalStatus,
+    } = req.body || {};
+    const cleanName = String(name || '').trim();
+    const cleanPhone = normalizePhone(phone);
+    const cleanPhoto = String(photoUrl || '').trim();
+
+    if (!unionId || !schoolId || !cleanName || !cleanPhone) {
+      res.status(400).json({ error: 'ইউনিয়ন, স্কুল, শিক্ষকের নাম এবং মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    if (password && String(password).length < 6) {
+      res.status(400).json({ error: 'পাসওয়ার্ড দিলে কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      return;
+    }
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const state = store.getState();
+    const school = state.schools.find((s) => s.id === schoolId && s.unionId === unionId);
+    if (!school) {
+      res.status(404).json({ error: 'নির্বাচিত ইউনিয়নে স্কুলটি খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (state.attendanceTeachers.some((t) => t.phone === cleanPhone)) {
+      res.status(409).json({ error: 'এই মোবাইল নাম্বারে ইতিমধ্যে একজন শিক্ষক নিবন্ধিত আছেন।' });
+      return;
+    }
+
+    const chosenStatus: TeacherApprovalStatus =
+      approvalStatus === 'pending' || approvalStatus === 'rejected' || approvalStatus === 'approved'
+        ? approvalStatus
+        : 'approved';
+
+    const newTeacher: StoredAttendanceTeacher = {
+      id: crypto.randomUUID(),
+      unionId,
+      schoolId,
+      name: cleanName,
+      displayName: String(displayName || cleanName).trim(),
+      phone: cleanPhone,
+      designation: String(designation || 'গীতা শিক্ষক').trim(),
+      gender: String(gender || '').trim(),
+      bloodGroup: String(bloodGroup || '').trim(),
+      photoUrl: cleanPhoto,
+      passwordHash: password ? hashPassword(String(password)) : '',
+      encryptedCredential: password ? encryptCredential(String(password)) : '',
+      approvalStatus: chosenStatus,
+      isBlocked: false,
+      approvedAt: chosenStatus === 'approved' ? new Date().toISOString() : null,
+      createdAt: new Date().toISOString(),
+    };
+
+    const supaRes = await store.upsertAttendanceTeacherInSupabase(
+      newTeacher,
+      'মেইন এডমিন প্যানেল থেকে যুক্ত'
+    );
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ শিক্ষক যুক্ত করা যায়নি।' });
+      return;
+    }
+
+    state.attendanceTeachers.push(newTeacher);
+    store.persist();
+    res.status(201).json({ teacher: store.sanitizeAttendanceTeacher(newTeacher) });
+  });
+
+  app.patch('/api/main-admin/attendance/teachers/:id', requireMainAdminAuth, async (req, res) => {
+    const state = store.getState();
+    const teacher = state.attendanceTeachers.find((t) => t.id === req.params.id);
+    if (!teacher) {
+      res.status(404).json({ error: 'শিক্ষক অ্যাকাউন্ট পাওয়া যায়নি।' });
+      return;
+    }
+    const {
+      name,
+      displayName,
+      phone,
+      designation,
+      gender,
+      bloodGroup,
+      unionId,
+      schoolId,
+      photoUrl,
+      approvalStatus,
+      isBlocked,
+      newPassword,
+    } = req.body || {};
+
+    if (name !== undefined && String(name).trim()) teacher.name = String(name).trim();
+    if (displayName !== undefined) teacher.displayName = String(displayName).trim() || teacher.name;
+    if (designation !== undefined) teacher.designation = String(designation).trim();
+    if (gender !== undefined) teacher.gender = String(gender).trim();
+    if (bloodGroup !== undefined) teacher.bloodGroup = String(bloodGroup).trim();
+    if (unionId !== undefined && schoolId !== undefined) {
+      const targetSchool = state.schools.find((s) => s.id === schoolId && s.unionId === unionId);
+      if (!targetSchool) {
+        res.status(404).json({ error: 'নির্বাচিত স্কুল পাওয়া যায়নি।' });
+        return;
+      }
+      teacher.unionId = unionId;
+      teacher.schoolId = schoolId;
+    }
+    if (phone !== undefined) {
+      const nextPhone = normalizePhone(phone);
+      if (!nextPhone) {
+        res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+        return;
+      }
+      const conflict = state.attendanceTeachers.find(
+        (t) => t.phone === nextPhone && t.id !== teacher.id
+      );
+      if (conflict) {
+        res.status(409).json({ error: 'এই মোবাইল নাম্বারে অন্য একজন শিক্ষক রয়েছেন।' });
+        return;
+      }
+      teacher.phone = nextPhone;
+    }
+    if (photoUrl !== undefined) {
+      const cleanPhoto = String(photoUrl).trim();
+      if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      teacher.photoUrl = cleanPhoto;
+    }
+    if (approvalStatus === 'pending' || approvalStatus === 'approved' || approvalStatus === 'rejected') {
+      teacher.approvalStatus = approvalStatus;
+      if (approvalStatus === 'approved') {
+        teacher.approvedAt = new Date().toISOString();
+        teacher.isBlocked = false;
+      }
+    }
+    if (isBlocked !== undefined) teacher.isBlocked = Boolean(isBlocked);
+    if (newPassword !== undefined && String(newPassword).trim()) {
+      const pwd = String(newPassword).trim();
+      if (pwd.length < 6) {
+        res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+        return;
+      }
+      teacher.passwordHash = hashPassword(pwd);
+      teacher.encryptedCredential = encryptCredential(pwd);
+    }
+
+    const supaRes = await store.upsertAttendanceTeacherInSupabase(teacher);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ শিক্ষক আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+
+    store.persist();
+    res.json({ teacher: store.sanitizeAttendanceTeacher(teacher) });
+  });
+
+  app.delete('/api/main-admin/attendance/teachers/:id', requireMainAdminAuth, async (req, res) => {
+    const state = store.getState();
+    const idx = state.attendanceTeachers.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'শিক্ষক অ্যাকাউন্ট পাওয়া যায়নি।' });
+      return;
+    }
+    const supaRes = await store.deleteAttendanceTeacherInSupabase(req.params.id);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase থেকে শিক্ষক মুছে ফেলা যায়নি।' });
+      return;
+    }
+    state.attendanceTeachers.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/main-admin/attendance/records', requireMainAdminAuth, async (req, res) => {
+    await store.pullAttendanceFromSupabase();
+    const state = store.getState();
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const unionId = typeof req.query.unionId === 'string' ? req.query.unionId.trim() : '';
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+
+    const filteredSchools = state.schools.filter((s) => (!unionId ? true : s.unionId === unionId));
+    const filteredStudents = state.students.filter((st) => {
+      if (unionId && st.unionId !== unionId) return false;
+      if (schoolId && st.schoolId !== schoolId) return false;
+      return true;
+    });
+    const filteredRecords = state.attendanceRecords
+      .filter((r) => {
+        if (month && !r.attendanceDate.startsWith(month)) return false;
+        if (unionId && r.unionId !== unionId) return false;
+        if (schoolId && r.schoolId !== schoolId) return false;
+        return true;
+      })
+      .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate));
+
+    res.json({
+      unions: state.unions,
+      schools: filteredSchools,
+      students: filteredStudents,
+      records: filteredRecords,
+      teachers: state.attendanceTeachers.map((t) => store.sanitizeAttendanceTeacher(t)),
+    });
+  });
+
+  app.post('/api/main-admin/attendance/records', requireMainAdminAuth, async (req, res) => {
+    const { studentId, attendanceDate, status, remarks, teacherName } = req.body || {};
+    const cleanDate = String(attendanceDate || '').trim();
+    if (!studentId || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      res.status(400).json({ error: 'সঠিক শিক্ষার্থী এবং YYYY-MM-DD তারিখ দিন।' });
+      return;
+    }
+    const validStatus: AttendanceStatus =
+      status === 'present' || status === 'absent' || status === 'late' || status === 'leave'
+        ? status
+        : 'present';
+    const state = store.getState();
+    const student = state.students.find((s) => s.id === studentId);
+    if (!student) {
+      res.status(404).json({ error: 'শিক্ষার্থী খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+
+    const supaRes = await store.upsertAttendanceRecordInSupabase({
+      unionId: student.unionId,
+      schoolId: student.schoolId,
+      studentId: student.id,
+      attendanceDate: cleanDate,
+      status: validStatus,
+    });
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ উপস্থিতি সেভ করা যায়নি।' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existing = state.attendanceRecords.find(
+      (r) => r.studentId === student.id && r.attendanceDate === cleanDate
+    );
+    if (existing) {
+      if (supaRes.recordId) existing.id = supaRes.recordId;
+      if (supaRes.sessionId) existing.sessionId = supaRes.sessionId;
+      existing.status = validStatus;
+      existing.remarks = String(remarks || '').trim();
+      if (teacherName !== undefined) existing.teacherName = String(teacherName || 'মেইন এডমিন').trim();
+      existing.updatedAt = now;
+      store.persist();
+      res.json({ record: existing });
+      return;
+    }
+
+    const record = {
+      id: supaRes.recordId || crypto.randomUUID(),
+      sessionId: supaRes.sessionId || null,
+      unionId: student.unionId,
+      schoolId: student.schoolId,
+      studentId: student.id,
+      teacherId: null,
+      teacherName: String(teacherName || 'মেইন এডমিন').trim(),
+      attendanceDate: cleanDate,
+      status: validStatus,
+      remarks: String(remarks || '').trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.attendanceRecords.push(record);
+    store.persist();
+    res.status(201).json({ record });
+  });
+
+  app.delete('/api/main-admin/attendance/records/:id', requireMainAdminAuth, async (req, res) => {
+    const state = store.getState();
+    const idx = state.attendanceRecords.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'উপস্থিতি রেকর্ড পাওয়া যায়নি।' });
+      return;
+    }
+    const supaRes = await store.deleteAttendanceRecordInSupabase(req.params.id);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase থেকে উপস্থিতি রেকর্ড মুছে ফেলা যায়নি।' });
+      return;
+    }
+    state.attendanceRecords.splice(idx, 1);
+    store.persist();
+    res.json({ ok: true });
   });
 
   // Hydrate initial store state from Supabase if configured

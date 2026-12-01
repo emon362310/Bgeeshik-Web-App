@@ -6,6 +6,7 @@ import {
   Bell,
   Building2,
   Calendar,
+  CalendarCheck,
   Check,
   CheckCircle2,
   Copy,
@@ -28,6 +29,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  UserCheck,
   Users,
   Wallet,
   X,
@@ -46,12 +48,15 @@ import type {
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
 import { AdminUnionInspector } from './AdminUnionInspector.tsx';
 import { AdminUsersDirectory } from './AdminUsersDirectory.tsx';
+import { AdminAttendancePanel } from './AdminAttendancePanel.tsx';
 
 type AdminSection =
   | 'overview'
   | 'rankings'
   | 'unions'
   | 'users'
+  | 'teacherApprovals'
+  | 'attendance'
   | 'resets'
   | 'slider'
   | 'settings'
@@ -79,6 +84,9 @@ interface OverviewPayload {
     totalExpense: number;
     totalBalance: number;
     pendingResets: number;
+    pendingTeacherApprovals?: number;
+    totalAttendanceTeachers?: number;
+    totalAttendanceRecords?: number;
   };
 }
 
@@ -243,6 +251,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   const [appLogoUrl, setAppLogoUrl] = useState('');
   const [adminWhatsapp, setAdminWhatsapp] = useState('');
 
+  // Main Admin Password Change
+  const [curAdminPass, setCurAdminPass] = useState('');
+  const [newAdminPass, setNewAdminPass] = useState('');
+  const [confirmAdminPass, setConfirmAdminPass] = useState('');
+  const [changingAdminPass, setChangingAdminPass] = useState(false);
+
   // Developer & Directors Form
   const [devForm, setDevForm] = useState<GlobalSettings['developer'] | null>(null);
   const [dirName, setDirName] = useState('');
@@ -365,6 +379,40 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     await apiFetch('/api/main-admin/logout', { method: 'POST' });
     setAuthenticated(false);
     setPasscode('');
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newAdminPass.trim().length < 6) {
+      onToast('error', 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
+      return;
+    }
+    if (newAdminPass.trim() !== confirmAdminPass.trim()) {
+      onToast('error', 'নতুন পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি।');
+      return;
+    }
+    setChangingAdminPass(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>(
+        '/api/main-admin/change-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            currentPassword: curAdminPass,
+            newPassword: newAdminPass.trim(),
+            confirmPassword: confirmAdminPass.trim(),
+          }),
+        }
+      );
+      setCurAdminPass('');
+      setNewAdminPass('');
+      setConfirmAdminPass('');
+      onToast('success', res.message || 'মেইন এডমিন পাসওয়ার্ড পরিবর্তন হয়েছে!');
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'পাসওয়ার্ড পরিবর্তন করা যায়নি।');
+    } finally {
+      setChangingAdminPass(false);
+    }
   };
 
   const handleToggleUnionBlock = async (unionId: string) => {
@@ -672,6 +720,17 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       badge: overview?.totals.totalUsers || 0,
     },
     {
+      id: 'teacherApprovals',
+      label: 'শিক্ষক অনুমোদন',
+      icon: <UserCheck className="w-4 h-4" />,
+      badge: overview?.totals.pendingTeacherApprovals || 0,
+    },
+    {
+      id: 'attendance',
+      label: 'অ্যাটেনডেন্স',
+      icon: <CalendarCheck className="w-4 h-4" />,
+    },
+    {
       id: 'resets',
       label: 'পাসওয়ার্ড রিসেট',
       icon: <KeyRound className="w-4 h-4" />,
@@ -700,6 +759,14 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       title: 'সকল ইউনিয়নের এডমিন ও ইউজার তালিকা',
       subtitle: 'প্রতিটি ইউনিয়নের এডমিন ও ইউজারদের নাম, ছবি, নাম্বার ও পাসওয়ার্ড দেখুন এবং পরিচালনা করুন।',
     },
+    teacherApprovals: {
+      title: 'শিক্ষক অ্যাকাউন্ট অনুমোদন',
+      subtitle: 'অ্যাটেনডেন্স অ্যাপে নিবন্ধিত শিক্ষকদের আবেদন যাচাই করে অনুমোদন বা বাতিল করুন।',
+    },
+    attendance: {
+      title: 'শিক্ষার্থী উপস্থিতি (অ্যাটেনডেন্স)',
+      subtitle: 'স্কুল ভিত্তিক মাসিক উপস্থিতি কলাম আকারে দেখুন এবং মাস শেষে ডিজাইনড শিট ডাউনলোড করুন।',
+    },
     resets: {
       title: 'পাসওয়ার্ড রিসেট রিকোয়েস্ট',
       subtitle: 'ইউনিক কোড মিলিয়ে নতুন পাসওয়ার্ড সেট করুন এবং হোয়াটসঅ্যাপে পাঠান।',
@@ -709,8 +776,8 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       subtitle: 'সকল ইউনিয়নের হোমপেজে ২ সেকেন্ড পরপর প্রদর্শিত ইমেজ স্লাইডার পরিচালনা করুন।',
     },
     settings: {
-      title: 'অ্যাপ সেটিংস ও ব্র্যান্ডিং',
-      subtitle: 'মূল অ্যাপের নাম, লোগো ও ফরগট পাসওয়ার্ডের এডমিন হোয়াটসঅ্যাপ নাম্বার পরিবর্তন করুন।',
+      title: 'অ্যাপ সেটিংস ও নিরাপত্তা',
+      subtitle: 'মূল অ্যাপের নাম, লোগো, এডমিন হোয়াটসঅ্যাপ এবং মেইন এডমিন পাসওয়ার্ড পরিবর্তন করুন।',
     },
     about: {
       title: 'Apps সম্পর্কে জানুন এডিটর',
@@ -1532,6 +1599,34 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
               )}
 
               {/* ============================================================
+                  3C. ATTENDANCE TEACHERS APPROVAL
+                 ============================================================ */}
+              {section === 'teacherApprovals' && (
+                <AdminAttendancePanel
+                  mode="teachers"
+                  appName={overview.globalSettings.appName}
+                  unions={overview.unions}
+                  searchQuery={searchQuery}
+                  onRefreshOverview={loadOverview}
+                  onToast={onToast}
+                />
+              )}
+
+              {/* ============================================================
+                  3D. MONTHLY ATTENDANCE REGISTER & DESIGNED SHEET EXPORT
+                 ============================================================ */}
+              {section === 'attendance' && (
+                <AdminAttendancePanel
+                  mode="attendance"
+                  appName={overview.globalSettings.appName}
+                  unions={overview.unions}
+                  searchQuery={searchQuery}
+                  onRefreshOverview={loadOverview}
+                  onToast={onToast}
+                />
+              )}
+
+              {/* ============================================================
                   4. PASSWORD RESET REQUESTS
                  ============================================================ */}
               {section === 'resets' && (
@@ -1707,69 +1802,134 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
               )}
 
               {/* ============================================================
-                  6. GLOBAL APP SETTINGS
+                  6. GLOBAL APP SETTINGS & MAIN ADMIN PASSWORD CHANGE
                  ============================================================ */}
               {section === 'settings' && (
-                <form
-                  onSubmit={handleSaveGlobalSettings}
-                  className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-6 space-y-4 max-w-2xl shadow-xs"
-                >
-                  <h2 className="text-base font-bold">অ্যাপের নাম, লোগো ও এডমিন হোয়াটসঅ্যাপ</h2>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1.5">অ্যাপের নাম</label>
-                    <input
-                      type="text"
-                      value={appName}
-                      onChange={(e) => setAppName(e.target.value)}
-                      required
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1.5">
-                      অ্যাপ লোগো (লিংক দিন অথবা ফাইল আপলোড করুন)
-                    </label>
-                    <div className="flex items-center gap-3">
-                      <LogoBadge src={appLogoUrl} alt={appName} sizeClass="w-12 h-12" />
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                  <form
+                    onSubmit={handleSaveGlobalSettings}
+                    className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-6 space-y-4 shadow-xs"
+                  >
+                    <h2 className="text-base font-bold">অ্যাপের নাম, লোগো ও এডমিন হোয়াটসঅ্যাপ</h2>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">অ্যাপের নাম</label>
                       <input
                         type="text"
-                        value={appLogoUrl}
-                        onChange={(e) => setAppLogoUrl(e.target.value)}
-                        className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+                        value={appName}
+                        onChange={(e) => setAppName(e.target.value)}
+                        required
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm"
                       />
-                      <label className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer flex items-center text-xs font-semibold">
-                        আপলোড
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={async (e) => {
-                            const f = e.target.files?.[0];
-                            if (f) setAppLogoUrl(await readFileAsResizedDataUrl(f, 400, 0.85));
-                          }}
-                          className="hidden"
-                        />
-                      </label>
                     </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1.5">
-                      মেইন এডমিন হোয়াটসঅ্যাপ নাম্বার (ফরগট পাসওয়ার্ড রিকোয়েস্টের জন্য)
-                    </label>
-                    <input
-                      type="text"
-                      value={adminWhatsapp}
-                      onChange={(e) => setAdminWhatsapp(e.target.value)}
-                      required
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm font-mono"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="min-h-[44px] px-6 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-sm font-semibold cursor-pointer"
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">
+                        অ্যাপ লোগো (লিংক দিন অথবা ফাইল আপলোড করুন)
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <LogoBadge src={appLogoUrl} alt={appName} sizeClass="w-12 h-12" />
+                        <input
+                          type="text"
+                          value={appLogoUrl}
+                          onChange={(e) => setAppLogoUrl(e.target.value)}
+                          className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+                        />
+                        <label className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer flex items-center text-xs font-semibold">
+                          আপলোড
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (f) setAppLogoUrl(await readFileAsResizedDataUrl(f, 400, 0.85));
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">
+                        মেইন এডমিন হোয়াটসঅ্যাপ নাম্বার (ফরগট পাসওয়ার্ড রিকোয়েস্টের জন্য)
+                      </label>
+                      <input
+                        type="text"
+                        value={adminWhatsapp}
+                        onChange={(e) => setAdminWhatsapp(e.target.value)}
+                        required
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm font-mono"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-6 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-sm font-semibold cursor-pointer"
+                    >
+                      সেটিংস সেভ করুন
+                    </button>
+                  </form>
+
+                  <form
+                    onSubmit={handleChangeAdminPassword}
+                    className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-6 space-y-4 shadow-xs"
                   >
-                    সেটিংস সেভ করুন
-                  </button>
-                </form>
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-[#6D4AFF]/15 text-[#6D4AFF] dark:text-violet-300 flex items-center justify-center shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-bold">মেইন এডমিন পাসওয়ার্ড পরিবর্তন</h2>
+                        <p className="text-xs text-slate-500">
+                          নিরাপত্তার জন্য এডমিন প্যানেলে প্রবেশের পাসওয়ার্ড এখান থেকে পরিবর্তন করুন।
+                        </p>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">বর্তমান পাসওয়ার্ড</label>
+                      <input
+                        type="password"
+                        value={curAdminPass}
+                        onChange={(e) => setCurAdminPass(e.target.value)}
+                        required
+                        placeholder="বর্তমান মেইন এডমিন পাসওয়ার্ড"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">নতুন পাসওয়ার্ড</label>
+                      <input
+                        type="password"
+                        value={newAdminPass}
+                        onChange={(e) => setNewAdminPass(e.target.value)}
+                        required
+                        minLength={6}
+                        placeholder="কমপক্ষে ৬ অক্ষরের নতুন পাসওয়ার্ড"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold mb-1.5">নতুন পাসওয়ার্ড নিশ্চিত করুন</label>
+                      <input
+                        type="password"
+                        value={confirmAdminPass}
+                        onChange={(e) => setConfirmAdminPass(e.target.value)}
+                        required
+                        minLength={6}
+                        placeholder="পুনরায় নতুন পাসওয়ার্ড দিন"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={changingAdminPass}
+                      className="min-h-[44px] px-6 py-2 rounded-xl bg-slate-900 dark:bg-[#6D4AFF] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {changingAdminPass ? 'পরিবর্তন হচ্ছে...' : 'পাসওয়ার্ড পরিবর্তন করুন'}
+                    </button>
+                  </form>
+                </div>
               )}
 
               {/* ============================================================
@@ -2003,7 +2163,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                         {supaMetrics?.totalRows || 0} টি
                       </p>
                       <p className="text-[11px] text-slate-500 mt-1.5">
-                        ১৬টি ডাটাবেজ টেবিল জুড়ে
+                        ১৮টি ডাটাবেজ টেবিল জুড়ে
                       </p>
                     </div>
 
@@ -2045,7 +2205,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                   {/* Per-Table Live Row Counts */}
                   {supaMetrics && (
                     <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs space-y-3">
-                      <h3 className="text-sm font-bold">১৬টি Supabase টেবিলের বর্তমান ডাটা</h3>
+                      <h3 className="text-sm font-bold">২০টি Supabase টেবিলের বর্তমান ডাটা</h3>
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
                         {supaMetrics.tableCounts.map((tb) => (
                           <div

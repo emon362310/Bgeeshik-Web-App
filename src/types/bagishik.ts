@@ -242,6 +242,49 @@ export interface SupabaseStorageMetrics {
   tableCounts: Array<{ table: string; label: string; rows: number }>;
 }
 
+export type TeacherApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AttendanceTeacher {
+  id: string;
+  unionId: string;
+  schoolId: string;
+  name: string;
+  displayName?: string;
+  phone: string;
+  designation: string;
+  gender?: string;
+  bloodGroup?: string;
+  photoUrl: string;
+  approvalStatus: TeacherApprovalStatus;
+  isBlocked: boolean;
+  approvedAt?: string | null;
+  createdAt: string;
+}
+
+export interface AdminAttendanceTeacherEntry extends AttendanceTeacher {
+  unionName: string;
+  schoolName: string;
+  passwordVisible: string | null;
+  hasPasswordSet: boolean;
+}
+
+export type AttendanceStatus = 'present' | 'absent' | 'late' | 'leave';
+
+export interface StudentAttendanceRecord {
+  id: string;
+  sessionId?: string | null;
+  unionId: string;
+  schoolId: string;
+  studentId: string;
+  teacherId?: string | null;
+  teacherName: string;
+  attendanceDate: string;
+  status: AttendanceStatus;
+  remarks: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const DEFAULT_LOGO_URL = 'https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg';
 
 export const SOCIAL_BUTTON_ICONS = {

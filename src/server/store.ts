@@ -4,6 +4,8 @@ import path from 'node:path';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   type AppUser,
+  type AttendanceStatus,
+  type AttendanceTeacher,
   type BirthdayCardItem,
   type CommitteeDirector,
   DEFAULT_LOGO_URL,
@@ -15,7 +17,9 @@ import {
   type PolicyStep,
   type SchoolStudent,
   type SliderImage,
+  type StudentAttendanceRecord,
   type SupabaseStorageMetrics,
+  type TeacherApprovalStatus,
   UNION_LIST,
   type UnionDashboardPayload,
   type UnionEvent,
@@ -27,6 +31,11 @@ import {
 } from '../types/bagishik.ts';
 
 export interface StoredUser extends AppUser {
+  passwordHash: string;
+  encryptedCredential?: string;
+}
+
+export interface StoredAttendanceTeacher extends AttendanceTeacher {
   passwordHash: string;
   encryptedCredential?: string;
 }
@@ -49,6 +58,8 @@ export interface DatabaseState {
   students: SchoolStudent[];
   events: UnionEvent[];
   transactions: UnionTransaction[];
+  attendanceTeachers: StoredAttendanceTeacher[];
+  attendanceRecords: StudentAttendanceRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -243,6 +254,8 @@ function createInitialState(): DatabaseState {
     students: [],
     events: [],
     transactions: [],
+    attendanceTeachers: [],
+    attendanceRecords: [],
   };
 }
 
@@ -291,6 +304,8 @@ class BagishikStore {
             parsed.committeeDirectors && parsed.committeeDirectors.length > 0
               ? parsed.committeeDirectors
               : initial.committeeDirectors,
+          attendanceTeachers: Array.isArray(parsed.attendanceTeachers) ? parsed.attendanceTeachers : [],
+          attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
         };
       } catch {
         const fresh = createInitialState();
@@ -337,6 +352,10 @@ class BagishikStore {
         studentsRes,
         eventsRes,
         txsRes,
+        attTeachersRes,
+        teacherApprovalsRes,
+        attSessionsRes,
+        attRecordsRes,
       ] = await Promise.all([
         client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
         client.from('unions').select('*').order('serial_no', { ascending: true }),
@@ -354,6 +373,10 @@ class BagishikStore {
         client.from('school_students').select('*'),
         client.from('union_events').select('*'),
         client.from('union_transactions').select('*'),
+        client.from('attendance_teachers').select('*'),
+        client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
+        client.from('attendance_sessions').select('*'),
+        client.from('attendance_records').select('*'),
       ]);
 
       if (unionsRes.error) {
@@ -367,6 +390,10 @@ class BagishikStore {
       const remoteEvents = eventsRes.data || [];
       const remoteTxs = txsRes.data || [];
       const remoteUnions = unionsRes.data || [];
+      const remoteAttTeachers = attTeachersRes.error ? null : attTeachersRes.data || [];
+      const remoteTeacherApprovals = teacherApprovalsRes.error ? [] : teacherApprovalsRes.data || [];
+      const remoteAttSessions = attSessionsRes.error ? [] : attSessionsRes.data || [];
+      const remoteAttRecords = attRecordsRes.error ? null : attRecordsRes.data || [];
 
       const remoteHasUserData =
         remoteUsers.length > 0 ||
@@ -374,6 +401,8 @@ class BagishikStore {
         remoteSchools.length > 0 ||
         remoteEvents.length > 0 ||
         remoteTxs.length > 0 ||
+        (remoteAttTeachers && remoteAttTeachers.length > 0) ||
+        (remoteAttRecords && remoteAttRecords.length > 0) ||
         remoteUnions.some((u: { is_claimed?: boolean }) => Boolean(u.is_claimed));
 
       const localHasUserData =
@@ -381,7 +410,9 @@ class BagishikStore {
         this.state.members.length > 0 ||
         this.state.schools.length > 0 ||
         this.state.events.length > 0 ||
-        this.state.transactions.length > 0;
+        this.state.transactions.length > 0 ||
+        this.state.attendanceTeachers.length > 0 ||
+        this.state.attendanceRecords.length > 0;
 
       if (remoteHasUserData) {
         const gsRow = settingsRes.data as Record<string, unknown> | null;
@@ -565,6 +596,23 @@ class BagishikStore {
             txDate: String(tx.tx_date || ''),
             createdAt: String(tx.created_at || new Date().toISOString()),
           })),
+          attendanceTeachers:
+            remoteAttTeachers !== null
+              ? this.mapSupabaseTeachers(remoteAttTeachers, remoteTeacherApprovals)
+              : this.state.attendanceTeachers,
+          attendanceRecords:
+            remoteAttRecords !== null
+              ? this.mapSupabaseAttendanceRecords(
+                  remoteAttRecords,
+                  remoteAttSessions,
+                  remoteAttTeachers || [],
+                  (studentsRes.data || []).map((st: Record<string, unknown>) => ({
+                    id: String(st.id),
+                    unionId: String(st.union_id),
+                    schoolId: String(st.school_id),
+                  }))
+                )
+              : this.state.attendanceRecords,
         };
         this.saveState();
         this.lastSyncAt = new Date().toISOString();
@@ -575,6 +623,318 @@ class BagishikStore {
     } catch (err: unknown) {
       this.lastSyncError = err instanceof Error ? err.message : 'Supabase প্রাথমিক লোড ব্যর্থ';
     }
+  }
+
+  private mapSupabaseTeachers(
+    rows: Array<Record<string, unknown>>,
+    approvalRows: Array<Record<string, unknown>>
+  ): StoredAttendanceTeacher[] {
+    const approvalMap = new Map<string, { action?: string; reviewedAt?: string }>();
+    for (const ap of approvalRows) {
+      const tid = String(ap.teacher_id || '');
+      if (tid && !approvalMap.has(tid)) {
+        approvalMap.set(tid, {
+          action: ap.action ? String(ap.action) : undefined,
+          reviewedAt: ap.reviewed_at ? String(ap.reviewed_at) : undefined,
+        });
+      }
+    }
+
+    return rows.map((t) => {
+      const id = String(t.id);
+      const rawStatus = String(t.approval_status || 'pending').toLowerCase();
+      const approvalStatus: TeacherApprovalStatus =
+        rawStatus === 'approved'
+          ? 'approved'
+          : rawStatus === 'rejected' || rawStatus === 'blocked'
+          ? 'rejected'
+          : 'pending';
+      const apInfo = approvalMap.get(id);
+      const fullName = String(t.full_name || t.display_name || t.name || '');
+      const displayName = String(t.display_name || fullName);
+      return {
+        id,
+        unionId: String(t.union_id || ''),
+        schoolId: String(t.school_id || ''),
+        name: fullName,
+        displayName,
+        phone: String(t.phone_number || t.phone || ''),
+        designation: String(t.designation || 'গীতা শিক্ষক'),
+        gender: t.gender ? String(t.gender) : '',
+        bloodGroup: t.blood_group ? String(t.blood_group) : '',
+        photoUrl: String(t.photo_url || ''),
+        passwordHash: String(t.password_hash || ''),
+        encryptedCredential: String(t.encrypted_credential || ''),
+        approvalStatus,
+        isBlocked: Boolean(t.is_blocked) || rawStatus === 'blocked',
+        approvedAt: t.approved_at
+          ? String(t.approved_at)
+          : approvalStatus === 'approved'
+          ? apInfo?.reviewedAt || null
+          : null,
+        createdAt: String(t.created_at || new Date().toISOString()),
+      };
+    });
+  }
+
+  private mapSupabaseAttendanceRecords(
+    recordRows: Array<Record<string, unknown>>,
+    sessionRows: Array<Record<string, unknown>>,
+    teacherRows: Array<Record<string, unknown>>,
+    studentHints: Array<{ id: string; unionId: string; schoolId: string }>
+  ): StudentAttendanceRecord[] {
+    const sessionMap = new Map<string, Record<string, unknown>>();
+    for (const sess of sessionRows) {
+      sessionMap.set(String(sess.id), sess);
+    }
+    const teacherNameMap = new Map<string, string>();
+    for (const t of teacherRows) {
+      teacherNameMap.set(String(t.id), String(t.full_name || t.display_name || t.name || ''));
+    }
+    const studentMap = new Map(studentHints.map((s) => [s.id, s]));
+
+    return recordRows.map((r) => {
+      const sessionId = r.session_id ? String(r.session_id) : null;
+      const session = sessionId ? sessionMap.get(sessionId) : undefined;
+      const studentId = String(r.student_id || '');
+      const student = studentMap.get(studentId);
+      const rawStatus = String(r.attendance_status || r.status || 'present').toLowerCase();
+      const status: AttendanceStatus =
+        rawStatus === 'absent'
+          ? 'absent'
+          : rawStatus === 'late'
+          ? 'late'
+          : rawStatus === 'leave'
+          ? 'leave'
+          : 'present';
+      const teacherId = r.teacher_id
+        ? String(r.teacher_id)
+        : session?.created_by
+        ? String(session.created_by)
+        : null;
+      const createdAt = String(r.created_at || new Date().toISOString());
+      const attendanceDate = String(
+        session?.attendance_date || r.attendance_date || createdAt.slice(0, 10)
+      ).slice(0, 10);
+
+      return {
+        id: String(r.id),
+        sessionId,
+        unionId: String(session?.union_id || r.union_id || student?.unionId || ''),
+        schoolId: String(session?.school_id || r.school_id || student?.schoolId || ''),
+        studentId,
+        teacherId,
+        teacherName: teacherId
+          ? teacherNameMap.get(teacherId) || String(r.teacher_name || '')
+          : String(r.teacher_name || ''),
+        attendanceDate,
+        status,
+        remarks: String(r.remarks || ''),
+        createdAt,
+        updatedAt: String(r.updated_at || createdAt),
+      };
+    });
+  }
+
+  // Pull fresh teachers, approvals, sessions & attendance records from shared Supabase DB
+  public async pullAttendanceFromSupabase(): Promise<void> {
+    if (!this.supabase) return;
+    try {
+      const [teachersRes, approvalsRes, sessionsRes, recordsRes] = await Promise.all([
+        this.supabase.from('attendance_teachers').select('*'),
+        this.supabase.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
+        this.supabase.from('attendance_sessions').select('*'),
+        this.supabase.from('attendance_records').select('*'),
+      ]);
+      let changed = false;
+      const teacherRows = !teachersRes.error && Array.isArray(teachersRes.data) ? teachersRes.data : [];
+      const approvalRows = !approvalsRes.error && Array.isArray(approvalsRes.data) ? approvalsRes.data : [];
+      if (!teachersRes.error && Array.isArray(teachersRes.data)) {
+        this.state.attendanceTeachers = this.mapSupabaseTeachers(teacherRows, approvalRows);
+        changed = true;
+      }
+      if (!recordsRes.error && Array.isArray(recordsRes.data)) {
+        const sessionRows = !sessionsRes.error && Array.isArray(sessionsRes.data) ? sessionsRes.data : [];
+        this.state.attendanceRecords = this.mapSupabaseAttendanceRecords(
+          recordsRes.data,
+          sessionRows,
+          teacherRows,
+          this.state.students.map((st) => ({
+            id: st.id,
+            unionId: st.unionId,
+            schoolId: st.schoolId,
+          }))
+        );
+        changed = true;
+      }
+      if (changed) {
+        this.saveState();
+      }
+    } catch {
+      // ignore if tables are not yet created
+    }
+  }
+
+  public async upsertAttendanceTeacherInSupabase(
+    teacher: StoredAttendanceTeacher,
+    actionNote?: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const statusForDb: TeacherApprovalStatus = teacher.isBlocked
+      ? 'rejected'
+      : teacher.approvalStatus;
+    const { error } = await this.supabase.from('attendance_teachers').upsert({
+      id: teacher.id,
+      full_name: teacher.name,
+      display_name: teacher.displayName || teacher.name,
+      phone_number: teacher.phone,
+      gender: teacher.gender || '',
+      blood_group: teacher.bloodGroup || '',
+      union_id: teacher.unionId,
+      school_id: teacher.schoolId,
+      approval_status: statusForDb,
+      created_at: teacher.createdAt,
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    if (statusForDb === 'approved' || statusForDb === 'rejected') {
+      await this.supabase.from('teacher_approvals').insert({
+        teacher_id: teacher.id,
+        action: statusForDb,
+        note:
+          actionNote ||
+          (teacher.isBlocked
+            ? 'মেইন এডমিন দ্বারা ব্লক করা হয়েছে'
+            : statusForDb === 'approved'
+            ? 'মেইন এডমিন দ্বারা অনুমোদিত'
+            : 'মেইন এডমিন দ্বারা বাতিল'),
+        reviewed_at: new Date().toISOString(),
+      });
+    }
+    return { ok: true };
+  }
+
+  public async deleteAttendanceTeacherInSupabase(
+    teacherId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    await this.supabase.from('teacher_approvals').delete().eq('teacher_id', teacherId);
+    const { error } = await this.supabase
+      .from('attendance_teachers')
+      .delete()
+      .eq('id', teacherId);
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  }
+
+  public async upsertAttendanceRecordInSupabase(params: {
+    unionId: string;
+    schoolId: string;
+    studentId: string;
+    attendanceDate: string;
+    status: AttendanceStatus;
+  }): Promise<{ ok: boolean; recordId?: string; sessionId?: string; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const client = this.supabase;
+
+    const { data: existingSessions, error: sessLookupErr } = await client
+      .from('attendance_sessions')
+      .select('id, created_by')
+      .eq('school_id', params.schoolId)
+      .eq('attendance_date', params.attendanceDate)
+      .limit(1);
+
+    if (sessLookupErr) {
+      return { ok: false, error: sessLookupErr.message };
+    }
+
+    let sessionId: string | undefined = existingSessions?.[0]?.id
+      ? String(existingSessions[0].id)
+      : undefined;
+    const fallbackTeacherId =
+      this.state.attendanceTeachers.find(
+        (t) => t.schoolId === params.schoolId && t.approvalStatus === 'approved'
+      )?.id ||
+      this.state.attendanceTeachers.find((t) => t.schoolId === params.schoolId)?.id ||
+      null;
+
+    if (!sessionId) {
+      const sessionPayload: Record<string, unknown> = {
+        school_id: params.schoolId,
+        union_id: params.unionId,
+        attendance_date: params.attendanceDate,
+      };
+      if (fallbackTeacherId) {
+        sessionPayload.created_by = fallbackTeacherId;
+      }
+      const { data: createdSess, error: sessInsertErr } = await client
+        .from('attendance_sessions')
+        .insert(sessionPayload)
+        .select('id')
+        .single();
+      if (sessInsertErr || !createdSess) {
+        return {
+          ok: false,
+          error: sessInsertErr?.message || 'অ্যাটেনডেন্স সেশন তৈরি করা যায়নি।',
+        };
+      }
+      sessionId = String(createdSess.id);
+    }
+
+    const { data: existingRecs, error: recLookupErr } = await client
+      .from('attendance_records')
+      .select('id')
+      .eq('session_id', sessionId)
+      .eq('student_id', params.studentId)
+      .limit(1);
+
+    if (recLookupErr) {
+      return { ok: false, error: recLookupErr.message };
+    }
+
+    if (existingRecs && existingRecs.length > 0) {
+      const recId = String(existingRecs[0].id);
+      const { error: updErr } = await client
+        .from('attendance_records')
+        .update({ attendance_status: params.status })
+        .eq('id', recId);
+      if (updErr) return { ok: false, error: updErr.message };
+      return { ok: true, recordId: recId, sessionId };
+    }
+
+    const insertPayload: Record<string, unknown> = {
+      session_id: sessionId,
+      student_id: params.studentId,
+      attendance_status: params.status,
+    };
+    if (fallbackTeacherId) {
+      insertPayload.teacher_id = fallbackTeacherId;
+    }
+
+    const { data: createdRec, error: recInsertErr } = await client
+      .from('attendance_records')
+      .insert(insertPayload)
+      .select('id')
+      .single();
+    if (recInsertErr || !createdRec) {
+      return {
+        ok: false,
+        error: recInsertErr?.message || 'অ্যাটেনডেন্স রেকর্ড সংরক্ষণ করা যায়নি।',
+      };
+    }
+    return { ok: true, recordId: String(createdRec.id), sessionId };
+  }
+
+  public async deleteAttendanceRecordInSupabase(
+    recordId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('attendance_records').delete().eq('id', recordId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
   }
 
   public async testSupabaseTables(): Promise<{
@@ -590,20 +950,40 @@ class BagishikStore {
       };
     }
     try {
-      const { error } = await this.supabase.from('unions').select('id').limit(1);
-      if (error) {
-        this.lastSyncError = error.message;
+      const [uRes, tRes, apRes, sRes, rRes] = await Promise.all([
+        this.supabase.from('unions').select('id').limit(1),
+        this.supabase.from('attendance_teachers').select('id').limit(1),
+        this.supabase.from('teacher_approvals').select('id').limit(1),
+        this.supabase.from('attendance_sessions').select('id').limit(1),
+        this.supabase.from('attendance_records').select('id').limit(1),
+      ]);
+      if (uRes.error) {
+        this.lastSyncError = uRes.error.message;
         return {
           connected: true,
           ready: false,
-          message: `Supabase সংযুক্ত, তবে টেবিল তৈরি করা হয়নি: ${error.message}`,
+          message: `Supabase সংযুক্ত, তবে মূল টেবিল তৈরি করা হয়নি: ${uRes.error.message}`,
+        };
+      }
+      if (tRes.error || apRes.error || sRes.error || rRes.error) {
+        const msg =
+          tRes.error?.message ||
+          apRes.error?.message ||
+          sRes.error?.message ||
+          rRes.error?.message ||
+          '';
+        this.lastSyncError = msg;
+        return {
+          connected: true,
+          ready: false,
+          message: `মূল ১৬টি টেবিল প্রস্তুত রয়েছে, তবে অ্যাটেনডেন্স টেবিল যাচাইয়ে সমস্যা হয়েছে: ${msg}`,
         };
       }
       this.lastSyncError = null;
       return {
         connected: true,
         ready: true,
-        message: 'Supabase ডাটাবেজ সংযুক্ত এবং সকল টেবিল প্রস্তুত রয়েছে।',
+        message: 'Supabase ডাটাবেজ সংযুক্ত এবং অ্যাটেনডেন্সসহ সকল ২০টি টেবিল সম্পূর্ণ প্রস্তুত রয়েছে!',
       };
     } catch (err: unknown) {
       return {
@@ -916,7 +1296,7 @@ class BagishikStore {
           );
         }
 
-        // Reconcile deletions bottom-up (children before parents)
+        // Reconcile deletions bottom-up for core 16 tables (attendance tables are managed directly/atomically to stay in sync with the external Attendance App)
         await this.reconcileDeletedIds('union_transactions', s.transactions.map((x) => x.id));
         await this.reconcileDeletedIds('school_students', s.students.map((x) => x.id));
         await this.reconcileDeletedIds('union_events', s.events.map((x) => x.id));
@@ -937,6 +1317,8 @@ class BagishikStore {
           'committee_directors',
           s.committeeDirectors.map((x) => x.id)
         );
+
+        await this.pullAttendanceFromSupabase();
 
         this.lastSyncAt = new Date().toISOString();
         this.lastSyncError = null;
@@ -972,6 +1354,10 @@ class BagishikStore {
       { table: 'union_monthly_fees', label: 'মাসিক ফি', rows: s.monthlyFees.length },
       { table: 'union_policies', label: 'নীতিমালা', rows: s.policies.length },
       { table: 'password_reset_requests', label: 'রিসেট রিকোয়েস্ট', rows: s.passwordResetRequests.length },
+      { table: 'attendance_teachers', label: 'অ্যাটেনডেন্স শিক্ষক', rows: s.attendanceTeachers.length },
+      { table: 'teacher_approvals', label: 'শিক্ষক অনুমোদন লগ', rows: 0 },
+      { table: 'attendance_sessions', label: 'উপস্থিতি সেশন', rows: 0 },
+      { table: 'attendance_records', label: 'উপস্থিতি রেকর্ড', rows: s.attendanceRecords.length },
       { table: 'slider_images', label: 'স্লাইডার', rows: s.sliderImages.length },
       { table: 'committee_directors', label: 'পরিচালনা কমিটি', rows: s.committeeDirectors.length },
       { table: 'app_settings', label: 'অ্যাপ সেটিংস', rows: 1 },
@@ -1060,6 +1446,11 @@ class BagishikStore {
 
   public sanitizeUser(u: StoredUser): AppUser {
     const { passwordHash: _ignored, encryptedCredential: _ignoredCred, ...rest } = u;
+    return rest;
+  }
+
+  public sanitizeAttendanceTeacher(t: StoredAttendanceTeacher): AttendanceTeacher {
+    const { passwordHash: _ignored, encryptedCredential: _ignoredCred, ...rest } = t;
     return rest;
   }
 

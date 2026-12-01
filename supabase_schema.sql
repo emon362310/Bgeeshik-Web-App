@@ -305,7 +305,73 @@ create index if not exists idx_transactions_event on public.union_transactions(e
 create index if not exists idx_transactions_batch on public.union_transactions(batch_id);
 
 -- ============================================================================
--- ১৭. এডমিন অ্যানালিটিক্স ভিউ (প্রতিটি ইউনিয়নের গ্রাফ ও র‍্যাংকিং সামারি)
+-- ১৭. অ্যাটেনডেন্স অ্যাপ: গীতা শিক্ষক অ্যাকাউন্ট (মেইন এডমিন অনুমোদন সাপেক্ষ)
+-- ============================================================================
+create table if not exists public.attendance_teachers (
+  id uuid primary key default gen_random_uuid(),
+  full_name text not null,
+  display_name text not null default '',
+  phone_number text not null unique,
+  gender text not null default '',
+  blood_group text not null default '',
+  union_id text not null references public.unions(id) on delete cascade,
+  school_id text not null references public.union_schools(id) on delete cascade,
+  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'rejected')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_att_teachers_union on public.attendance_teachers(union_id);
+create index if not exists idx_att_teachers_school on public.attendance_teachers(school_id);
+create index if not exists idx_att_teachers_status on public.attendance_teachers(approval_status);
+
+-- ============================================================================
+-- ১৮. অ্যাটেনডেন্স অ্যাপ: শিক্ষক অনুমোদন / বাতিল হিস্ট্রি লগ
+-- ============================================================================
+create table if not exists public.teacher_approvals (
+  id uuid primary key default gen_random_uuid(),
+  teacher_id uuid not null references public.attendance_teachers(id) on delete cascade,
+  action text not null check (action in ('approved', 'rejected')),
+  note text not null default '',
+  reviewed_by uuid,
+  reviewed_at timestamptz not null default now()
+);
+
+create index if not exists idx_teacher_approvals_teacher on public.teacher_approvals(teacher_id);
+
+-- ============================================================================
+-- ১৯. অ্যাটেনডেন্স অ্যাপ: দৈনিক উপস্থিতি সেশন (স্কুল ও তারিখ ভিত্তিক)
+-- ============================================================================
+create table if not exists public.attendance_sessions (
+  id uuid primary key default gen_random_uuid(),
+  school_id text not null references public.union_schools(id) on delete cascade,
+  union_id text not null references public.unions(id) on delete cascade,
+  attendance_date date not null,
+  created_by uuid references public.attendance_teachers(id) on delete set null,
+  status text not null default 'completed',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_att_sessions_union on public.attendance_sessions(union_id);
+create index if not exists idx_att_sessions_school on public.attendance_sessions(school_id);
+create index if not exists idx_att_sessions_date on public.attendance_sessions(attendance_date);
+
+-- ============================================================================
+-- ২০. অ্যাটেনডেন্স অ্যাপ: শিক্ষার্থী উপস্থিতি রেকর্ড (সেশন ভিত্তিক)
+-- ============================================================================
+create table if not exists public.attendance_records (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.attendance_sessions(id) on delete cascade,
+  student_id text not null references public.school_students(id) on delete cascade,
+  teacher_id uuid references public.attendance_teachers(id) on delete set null,
+  attendance_status text not null check (attendance_status in ('present', 'absent', 'late', 'leave')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_att_records_session on public.attendance_records(session_id);
+create index if not exists idx_att_records_student on public.attendance_records(student_id);
+
+-- ============================================================================
+-- ২১. এডমিন অ্যানালিটিক্স ভিউ (ইউনিয়ন সামারি ও মাসিক উপস্থিতি সামারি)
 -- ============================================================================
 create or replace view public.union_activity_summary as
 select
@@ -325,8 +391,23 @@ select
 from public.unions u
 order by u.serial_no asc;
 
+create or replace view public.monthly_attendance_summary as
+select
+  to_char(s.attendance_date, 'YYYY-MM') as month_key,
+  s.union_id,
+  s.school_id,
+  r.student_id,
+  count(*) filter (where r.attendance_status = 'present') as present_days,
+  count(*) filter (where r.attendance_status = 'absent') as absent_days,
+  count(*) filter (where r.attendance_status = 'late') as late_days,
+  count(*) filter (where r.attendance_status = 'leave') as leave_days,
+  count(*) as total_marked_days
+from public.attendance_records r
+join public.attendance_sessions s on s.id = r.session_id
+group by 1, 2, 3, 4;
+
 -- ============================================================================
--- ১৮. Row Level Security (সার্ভার-সাইড Service Role দিয়ে নিরাপদ অ্যাক্সেস)
+-- ২২. Row Level Security (সার্ভার-সাইড Service Role দিয়ে নিরাপদ অ্যাক্সেস)
 -- ============================================================================
 alter table public.app_settings enable row level security;
 alter table public.slider_images enable row level security;
@@ -344,9 +425,13 @@ alter table public.union_schools enable row level security;
 alter table public.school_students enable row level security;
 alter table public.union_events enable row level security;
 alter table public.union_transactions enable row level security;
+alter table public.attendance_teachers enable row level security;
+alter table public.teacher_approvals enable row level security;
+alter table public.attendance_sessions enable row level security;
+alter table public.attendance_records enable row level security;
 
 -- ============================================================================
--- ১৯. প্রাথমিক সিড ডেটা (অ্যাপ সেটিংস, স্লাইডার, কমিটি, ১৩টি ইউনিয়ন ও নীতিমালা)
+-- ২১. প্রাথমিক সিড ডেটা (অ্যাপ সেটিংস, স্লাইডার, কমিটি, ১৩টি ইউনিয়ন ও নীতিমালা)
 -- ============================================================================
 insert into public.app_settings (id) values (1) on conflict (id) do nothing;
 
