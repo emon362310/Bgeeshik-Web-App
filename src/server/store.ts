@@ -62,7 +62,10 @@ export interface DatabaseState {
   attendanceRecords: StudentAttendanceRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DATA_DIR = IS_VERCEL
+  ? path.join('/tmp', 'bagishik-data')
+  : path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'bagishik-db.json');
 
 const DEFAULT_POLICIES_TEMPLATE = [
@@ -109,10 +112,16 @@ export function verifyPassword(plain: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
+const FALLBACK_VAULT_SEED =
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+  process.env.MAIN_ADMIN_PASSCODE?.trim();
+
 const RUNTIME_VAULT_SECRET =
   process.env.ADMIN_CREDENTIAL_KEY?.trim() ||
   process.env.SESSION_SECRET?.trim() ||
-  crypto.randomBytes(32).toString('hex');
+  (FALLBACK_VAULT_SEED
+    ? crypto.createHmac('sha256', FALLBACK_VAULT_SEED).update('bagishik-vault-key').digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
 
 const VAULT_KEY = crypto.scryptSync(RUNTIME_VAULT_SECRET, 'bagishik-admin-vault', 32);
 
@@ -264,11 +273,18 @@ class BagishikStore {
   private supabase: SupabaseClient | null = null;
   private lastSyncAt: string | null = null;
   private lastSyncError: string | null = null;
+  private lastHydratedAt = 0;
+  private initPromise: Promise<void> | null = null;
+  private pendingSync: Promise<unknown> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
 
   constructor() {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+    } catch {
+      // ignore if filesystem is read-only
     }
     this.state = this.loadState();
 
@@ -322,13 +338,39 @@ class BagishikStore {
     if (nextState) {
       this.state = nextState;
     }
-    const tmp = `${DB_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, DB_FILE);
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const tmp = `${DB_FILE}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.renameSync(tmp, DB_FILE);
+    } catch {
+      // ignore local disk write failures on read-only serverless filesystems
+    }
   }
 
   public isSupabaseConnected(): boolean {
     return this.supabase !== null;
+  }
+
+  public async ensureReady(): Promise<void> {
+    if (!this.supabase) return;
+    const isStaleOnServerless =
+      IS_VERCEL &&
+      this.lastHydratedAt > 0 &&
+      Date.now() - this.lastHydratedAt > 15_000 &&
+      !this.pendingSync;
+    if (!this.initPromise || isStaleOnServerless) {
+      this.initPromise = this.initSupabase()
+        .then(() => {
+          this.lastHydratedAt = Date.now();
+        })
+        .catch(() => {
+          this.initPromise = null;
+        });
+    }
+    await this.initPromise;
   }
 
   public async initSupabase(): Promise<void> {
@@ -1440,7 +1482,17 @@ class BagishikStore {
   public persist(): void {
     this.saveState();
     if (this.supabase) {
-      void this.syncToSupabase();
+      this.pendingSync = this.syncToSupabase();
+    }
+  }
+
+  public async flushSync(): Promise<void> {
+    if (this.pendingSync) {
+      try {
+        await this.pendingSync;
+      } finally {
+        this.pendingSync = null;
+      }
     }
   }
 

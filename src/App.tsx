@@ -25,6 +25,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const [bootstrapping, setBootstrapping] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
@@ -53,35 +54,38 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  const loadInitialData = useCallback(async () => {
+    setBootstrapping(true);
+    setBootstrapError(null);
+    try {
+      const [bootRes, meRes] = await Promise.all([
+        apiFetch<BootstrapPayload>('/api/bootstrap'),
+        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me'),
+      ]);
+      setBootstrap(bootRes);
+      setCurrentUser(meRes.user);
+      if (meRes.blockedMessage) {
+        setBlockedNotice(meRes.blockedMessage);
+      }
+    } catch (err: unknown) {
+      setBootstrapError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।'
+      );
+    } finally {
+      setBootstrapping(false);
+    }
+  }, []);
+
   // Load bootstrap & auto-restore persistent session cookie
   useEffect(() => {
     if (isAdminRoute) {
       setBootstrapping(false);
       return;
     }
-    let mounted = true;
-    (async () => {
-      try {
-        const [bootRes, meRes] = await Promise.all([
-          apiFetch<BootstrapPayload>('/api/bootstrap'),
-          apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me'),
-        ]);
-        if (!mounted) return;
-        setBootstrap(bootRes);
-        setCurrentUser(meRes.user);
-        if (meRes.blockedMessage) {
-          setBlockedNotice(meRes.blockedMessage);
-        }
-      } catch {
-        // ignore initial error
-      } finally {
-        if (mounted) setBootstrapping(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, [isAdminRoute]);
+    void loadInitialData();
+  }, [isAdminRoute, loadInitialData]);
 
   const handleLogout = async () => {
     try {
@@ -111,7 +115,7 @@ export default function App() {
     );
   }
 
-  if (bootstrapping || !bootstrap) {
+  if (bootstrapping) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F2FAFA] dark:bg-[#0B1316]">
         <div className="text-center space-y-3">
@@ -119,6 +123,28 @@ export default function App() {
           <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
             বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক) লোড হচ্ছে...
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!bootstrap) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F2FAFA] dark:bg-[#0B1316] px-4">
+        <div className="max-w-md w-full bg-white dark:bg-[#101C20] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-sm">
+          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+            সার্ভার সংযোগ পাওয়া যায়নি
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            {bootstrapError || 'অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadInitialData()}
+            className="min-h-[42px] px-5 py-2 rounded-xl bg-[#13B4BC] text-white text-sm font-semibold cursor-pointer"
+          >
+            পুনরায় চেষ্টা করুন
+          </button>
         </div>
       </div>
     );

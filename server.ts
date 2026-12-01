@@ -2,9 +2,9 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
-import express, { type NextFunction, type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import {
   decryptCredential,
   encryptCredential,
@@ -22,10 +22,16 @@ const PORT = 3000;
 const USER_COOKIE_NAME = 'bagishik_session';
 const ADMIN_COOKIE_NAME = 'bagishik_main_admin';
 
-// Session signing key: read from env or generate ephemeral cryptographic secret
+const FALLBACK_SESSION_SEED =
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+  process.env.MAIN_ADMIN_PASSCODE?.trim();
+
+// Session signing key: read from env, or derive consistently from server secret, else ephemeral dev key
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
+    : FALLBACK_SESSION_SEED
+    ? crypto.createHmac('sha256', FALLBACK_SESSION_SEED).update('bagishik-session-secret').digest('hex')
     : crypto.randomBytes(32).toString('hex');
 
 interface SessionPayload {
@@ -161,7 +167,7 @@ function requireMainAdminAuth(req: Request, res: Response, next: NextFunction): 
   next();
 }
 
-async function startServer() {
+export function createApiApp(): Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use(cookieParser());
@@ -2502,13 +2508,20 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   // Hydrate initial store state from Supabase if configured
-  await store.initSupabase();
+  await store.ensureReady();
 
   // --------------------------------------------------------------------------
   // VITE / STATIC SERVING
   // --------------------------------------------------------------------------
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2527,7 +2540,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const currentFilePath = fileURLToPath(import.meta.url);
+const mainEntryPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (!process.env.VERCEL && mainEntryPath === currentFilePath) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
