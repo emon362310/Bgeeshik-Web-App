@@ -120,19 +120,25 @@ interface AuthedRequest extends Request {
   currentUser?: StoredUser;
 }
 
-function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+async function resolveAuthedUser(req: AuthedRequest, res: Response): Promise<StoredUser | null> {
   const token = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
   const payload = verifyToken(token, 'user');
   if (!payload) {
     res.status(401).json({ error: 'অনুগ্রহ করে পুনরায় লগইন করুন।' });
-    return;
+    return null;
   }
-  const state = store.getState();
-  const user = state.users.find((u) => u.id === payload.sub);
+  await store.ensureReady();
+  let state = store.getState();
+  let user = state.users.find((u) => u.id === payload.sub);
+  if (!user) {
+    await store.refreshFromSupabase(true);
+    state = store.getState();
+    user = state.users.find((u) => u.id === payload.sub);
+  }
   if (!user) {
     clearSessionCookie(res, USER_COOKIE_NAME);
     res.status(401).json({ error: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' });
-    return;
+    return null;
   }
   const union = state.unions.find((u) => u.id === user.unionId);
   if (!union || union.isBlocked || user.isBlocked) {
@@ -140,21 +146,35 @@ function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction):
     res.status(403).json({
       error: 'আপনার ইউনিয়ন বা অ্যাকাউন্ট সাময়িকভাবে মেইন এডমিন দ্বারা ব্লক করা হয়েছে।',
     });
-    return;
+    return null;
   }
-  req.currentUser = user;
-  next();
+  return user;
 }
 
-function requireUnionManager(req: AuthedRequest, res: Response, next: NextFunction): void {
-  requireUserAuth(req, res, () => {
-    const user = req.currentUser!;
+async function requireUserAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const user = await resolveAuthedUser(req, res);
+    if (!user) return;
+    req.currentUser = user;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function requireUnionManager(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const user = await resolveAuthedUser(req, res);
+    if (!user) return;
     if (user.role !== 'union_admin' && user.role !== 'sub_admin') {
       res.status(403).json({ error: 'শুধুমাত্র ইউনিয়ন এডমিন বা সাব-এডমিন এই পরিবর্তন করতে পারবেন।' });
       return;
     }
+    req.currentUser = user;
     next();
-  });
+  } catch (err) {
+    next(err);
+  }
 }
 
 function requireMainAdminAuth(req: Request, res: Response, next: NextFunction): void {
@@ -178,19 +198,26 @@ export function createApiApp(): Express {
   // PUBLIC BOOTSTRAP & AUTH ROUTES
   // --------------------------------------------------------------------------
 
-  app.get('/api/bootstrap', (_req, res) => {
+  app.get('/api/bootstrap', async (_req, res) => {
+    await store.ensureReady();
     res.json(store.getPublicBootstrap());
   });
 
-  app.get('/api/auth/me', (req, res) => {
+  app.get('/api/auth/me', async (req, res) => {
     const token = req.cookies?.[USER_COOKIE_NAME] as string | undefined;
     const payload = verifyToken(token, 'user');
     if (!payload) {
       res.json({ user: null });
       return;
     }
-    const state = store.getState();
-    const user = state.users.find((u) => u.id === payload.sub);
+    await store.ensureReady();
+    let state = store.getState();
+    let user = state.users.find((u) => u.id === payload.sub);
+    if (!user) {
+      await store.refreshFromSupabase(true);
+      state = store.getState();
+      user = state.users.find((u) => u.id === payload.sub);
+    }
     if (!user) {
       clearSessionCookie(res, USER_COOKIE_NAME);
       res.json({ user: null });
@@ -208,7 +235,7 @@ export function createApiApp(): Express {
     res.json({ user: store.sanitizeUser(user) });
   });
 
-  app.post('/api/auth/register-union', (req, res) => {
+  app.post('/api/auth/register-union', async (req, res) => {
     const { unionId, name, designation, phone, photoUrl, password, confirmPassword } = req.body || {};
     const cleanPhone = normalizePhone(phone);
     const cleanName = String(name || '').trim();
@@ -232,6 +259,7 @@ export function createApiApp(): Express {
       return;
     }
 
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -268,9 +296,21 @@ export function createApiApp(): Express {
       createdAt: new Date().toISOString(),
     };
 
+    const updatedUnion = { ...union, isClaimed: true };
+    const supaUnionRes = await store.upsertUnionInSupabase(updatedUnion);
+    if (!supaUnionRes.ok) {
+      res.status(500).json({ error: supaUnionRes.error || 'Supabase-এ ইউনিয়ন আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    const supaUserRes = await store.upsertUserInSupabase(newUser);
+    if (!supaUserRes.ok) {
+      res.status(500).json({ error: supaUserRes.error || 'Supabase-এ অ্যাকাউন্ট সংরক্ষণ ব্যর্থ হয়েছে।' });
+      return;
+    }
+
     union.isClaimed = true;
     state.users.push(newUser);
-    store.persist();
+    store.saveLocalOnly();
 
     const token = signToken({
       sub: newUser.id,
@@ -281,7 +321,7 @@ export function createApiApp(): Express {
     res.status(201).json({ user: store.sanitizeUser(newUser) });
   });
 
-  app.post('/api/auth/register-user', (req, res) => {
+  app.post('/api/auth/register-user', async (req, res) => {
     const { unionId, name, phone, photoUrl, password, confirmPassword } = req.body || {};
     const cleanPhone = normalizePhone(phone);
     const cleanName = String(name || '').trim();
@@ -304,6 +344,7 @@ export function createApiApp(): Express {
       return;
     }
 
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -333,8 +374,19 @@ export function createApiApp(): Express {
       createdAt: new Date().toISOString(),
     };
 
+    const supaUnionRes = await store.upsertUnionInSupabase(union);
+    if (!supaUnionRes.ok) {
+      res.status(500).json({ error: supaUnionRes.error || 'Supabase-এ ইউনিয়ন যাচাই ব্যর্থ হয়েছে।' });
+      return;
+    }
+    const supaUserRes = await store.upsertUserInSupabase(newUser);
+    if (!supaUserRes.ok) {
+      res.status(500).json({ error: supaUserRes.error || 'Supabase-এ অ্যাকাউন্ট সংরক্ষণ ব্যর্থ হয়েছে।' });
+      return;
+    }
+
     state.users.push(newUser);
-    store.persist();
+    store.saveLocalOnly();
 
     const token = signToken({
       sub: newUser.id,
@@ -345,7 +397,7 @@ export function createApiApp(): Express {
     res.status(201).json({ user: store.sanitizeUser(newUser) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const { loginType, unionId, phone, password } = req.body || {};
     const cleanPhone = normalizePhone(phone);
 
@@ -354,6 +406,7 @@ export function createApiApp(): Express {
       return;
     }
 
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -395,13 +448,14 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/forgot-password', (req, res) => {
+  app.post('/api/auth/forgot-password', async (req, res) => {
     const cleanPhone = normalizePhone(req.body?.phone);
     if (!cleanPhone) {
       res.status(400).json({ error: 'আপনার নিবন্ধিত মোবাইল নাম্বার লিখুন।' });
       return;
     }
 
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const user = state.users.find((u) => u.phone === cleanPhone);
     if (!user) {
@@ -423,8 +477,14 @@ export function createApiApp(): Express {
       createdAt: new Date().toISOString(),
     };
 
+    const supaRes = await store.upsertPasswordResetInSupabase(resetReq);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'রিসেট রিকোয়েস্ট সংরক্ষণ করা যায়নি।' });
+      return;
+    }
+
     state.passwordResetRequests.unshift(resetReq);
-    store.persist();
+    store.saveLocalOnly();
 
     res.status(201).json({
       request: resetReq,
@@ -436,8 +496,9 @@ export function createApiApp(): Express {
   // UNION DASHBOARD & WORKSPACE ROUTES
   // --------------------------------------------------------------------------
 
-  app.get('/api/union/dashboard', requireUserAuth, (req: AuthedRequest, res) => {
+  app.get('/api/union/dashboard', requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
+    await store.refreshFromSupabase(true);
     const dashboard = store.getUnionDashboard(user.unionId);
     if (!dashboard) {
       res.status(404).json({ error: 'ইউনিয়ন তথ্য পাওয়া যায়নি।' });
@@ -446,7 +507,7 @@ export function createApiApp(): Express {
     res.json(dashboard);
   });
 
-  app.patch('/api/union/profile', requireUnionManager, (req: AuthedRequest, res) => {
+  app.patch('/api/union/profile', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const { name, logoUrl } = req.body || {};
     const state = store.getState();
@@ -465,7 +526,8 @@ export function createApiApp(): Express {
       }
       union.logoUrl = String(logoUrl).trim();
     }
-    store.persist();
+    await store.upsertUnionInSupabase(union);
+    store.saveLocalOnly();
     res.json({ union });
   });
 
@@ -533,7 +595,7 @@ export function createApiApp(): Express {
     res.json({ policy: item });
   });
 
-  app.delete('/api/union/policies/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/policies/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.policies.findIndex((p) => p.id === req.params.id && p.unionId === user.unionId);
@@ -541,8 +603,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'নীতিমালা পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_policies', req.params.id);
     state.policies.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -572,7 +635,7 @@ export function createApiApp(): Express {
     res.status(201).json({ card: item });
   });
 
-  app.delete('/api/union/birthday-cards/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/birthday-cards/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.birthdayCards.findIndex((c) => c.id === req.params.id && c.unionId === user.unionId);
@@ -580,8 +643,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'কার্ড পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_birthday_cards', req.params.id);
     state.birthdayCards.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -605,7 +669,7 @@ export function createApiApp(): Express {
     res.status(201).json({ item });
   });
 
-  app.delete('/api/union/gallery/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/gallery/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.gallery.findIndex((g) => g.id === req.params.id && g.unionId === user.unionId);
@@ -613,8 +677,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'ছবি পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_gallery', req.params.id);
     state.gallery.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -661,7 +726,7 @@ export function createApiApp(): Express {
     res.json({ fee: item });
   });
 
-  app.delete('/api/union/monthly-fees/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/monthly-fees/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.monthlyFees.findIndex((f) => f.id === req.params.id && f.unionId === user.unionId);
@@ -669,8 +734,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_monthly_fees', req.params.id);
     state.monthlyFees.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -720,7 +786,7 @@ export function createApiApp(): Express {
     res.json({ meeting: item });
   });
 
-  app.delete('/api/union/meetings/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/meetings/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.meetings.findIndex((m) => m.id === req.params.id && m.unionId === user.unionId);
@@ -728,8 +794,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_meetings', req.params.id);
     state.meetings.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -760,7 +827,7 @@ export function createApiApp(): Express {
     res.status(201).json({ member: item });
   });
 
-  app.delete('/api/union/members/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/members/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.members.findIndex((m) => m.id === req.params.id && m.unionId === user.unionId);
@@ -768,8 +835,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_members', req.params.id);
     state.members.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -795,7 +863,7 @@ export function createApiApp(): Express {
     res.status(201).json({ school: item });
   });
 
-  app.delete('/api/union/schools/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/schools/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
@@ -803,9 +871,11 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteWhereEqFromSupabase('school_students', 'school_id', req.params.id);
+    await store.deleteRowFromSupabase('union_schools', req.params.id);
     state.schools.splice(idx, 1);
     state.students = state.students.filter((st) => st.schoolId !== req.params.id);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -841,7 +911,7 @@ export function createApiApp(): Express {
     res.status(201).json({ student: item });
   });
 
-  app.delete('/api/union/students/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/students/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.students.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
@@ -849,8 +919,9 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'শিক্ষার্থী পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('school_students', req.params.id);
     state.students.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -881,7 +952,7 @@ export function createApiApp(): Express {
     res.status(201).json({ event: item });
   });
 
-  app.delete('/api/union/events/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/events/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.events.findIndex((e) => e.id === req.params.id && e.unionId === user.unionId);
@@ -889,14 +960,15 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'ইভেন্ট পাওয়া যায়নি।' });
       return;
     }
+    await store.unlinkEventTransactionsInSupabase(req.params.id);
+    await store.deleteRowFromSupabase('union_events', req.params.id);
     state.events.splice(idx, 1);
-    // Keep historical transactions or unlink eventId
     for (const tx of state.transactions) {
       if (tx.eventId === req.params.id) {
         tx.eventId = null;
       }
     }
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1015,7 +1087,7 @@ export function createApiApp(): Express {
     res.json({ transaction: tx });
   });
 
-  app.delete('/api/union/transactions/:id', requireUnionManager, (req: AuthedRequest, res) => {
+  app.delete('/api/union/transactions/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();
     const idx = state.transactions.findIndex((t) => t.id === req.params.id && t.unionId === user.unionId);
@@ -1023,14 +1095,16 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_transactions', req.params.id);
     state.transactions.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
   // Union Sub-Admin Management
-  app.patch('/api/union/users/:id/sub-admin', requireUnionManager, (req: AuthedRequest, res) => {
+  app.patch('/api/union/users/:id/sub-admin', requireUnionManager, async (req: AuthedRequest, res) => {
     const actor = req.currentUser!;
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const target = state.users.find((u) => u.id === req.params.id && u.unionId === actor.unionId);
     if (!target) {
@@ -1041,8 +1115,15 @@ export function createApiApp(): Express {
       res.status(400).json({ error: 'মূল ইউনিয়ন এডমিনের রোল পরিবর্তন করা যাবে না।' });
       return;
     }
+    const prevRole = target.role;
     target.role = req.body?.makeSubAdmin ? 'sub_admin' : 'user';
-    store.persist();
+    const supaRes = await store.upsertUserInSupabase(target);
+    if (!supaRes.ok) {
+      target.role = prevRole;
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ user: store.sanitizeUser(target) });
   });
 
@@ -1050,7 +1131,8 @@ export function createApiApp(): Express {
   // COMPLETELY SEPARATE MAIN ADMIN PANEL ROUTES (/api/main-admin/*)
   // --------------------------------------------------------------------------
 
-  app.get('/api/main-admin/status', (req, res) => {
+  app.get('/api/main-admin/status', async (req, res) => {
+    await store.ensureReady();
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
     const claimed = Boolean(envPasscode) || Boolean(state.mainAdminPasscodeHash);
@@ -1065,7 +1147,8 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/main-admin/claim', (req, res) => {
+  app.post('/api/main-admin/claim', async (req, res) => {
+    await store.refreshFromSupabase(true);
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
     if (envPasscode || state.mainAdminPasscodeHash) {
@@ -1078,7 +1161,8 @@ export function createApiApp(): Express {
       return;
     }
     state.mainAdminPasscodeHash = hashPassword(String(passcode));
-    store.persist();
+    await store.upsertAppSettingsInSupabase();
+    store.saveLocalOnly();
 
     const token = signToken({
       sub: 'main_admin',
@@ -1089,12 +1173,13 @@ export function createApiApp(): Express {
     res.status(201).json({ ok: true });
   });
 
-  app.post('/api/main-admin/login', (req, res) => {
+  app.post('/api/main-admin/login', async (req, res) => {
     const { passcode } = req.body || {};
     if (!passcode) {
       res.status(400).json({ error: 'পাসওয়ার্ড দিন।' });
       return;
     }
+    await store.refreshFromSupabase(true);
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
 
@@ -1124,7 +1209,7 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
-  app.post('/api/main-admin/change-password', requireMainAdminAuth, (req, res) => {
+  app.post('/api/main-admin/change-password', requireMainAdminAuth, async (req, res) => {
     const { currentPassword, newPassword, confirmPassword } = req.body || {};
     const cur = String(currentPassword || '');
     const next = String(newPassword || '').trim();
@@ -1143,6 +1228,7 @@ export function createApiApp(): Express {
       return;
     }
 
+    await store.refreshFromSupabase(true);
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
 
@@ -1161,7 +1247,12 @@ export function createApiApp(): Express {
     }
 
     state.mainAdminPasscodeHash = hashPassword(next);
-    store.persist();
+    const supaRes = await store.upsertAppSettingsInSupabase();
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ পাসওয়ার্ড আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ ok: true, message: 'মেইন এডমিন পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!' });
   });
 
@@ -1171,7 +1262,7 @@ export function createApiApp(): Express {
   });
 
   app.get('/api/main-admin/overview', requireMainAdminAuth, async (_req, res) => {
-    await store.pullAttendanceFromSupabase();
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const rankings = store.computeUnionRankings();
     const totalSchools = state.schools.length;
@@ -1218,7 +1309,8 @@ export function createApiApp(): Express {
     });
   });
 
-  app.get('/api/main-admin/unions/:id', requireMainAdminAuth, (req, res) => {
+  app.get('/api/main-admin/unions/:id', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const dashboard = store.getUnionDashboard(req.params.id);
     if (!dashboard) {
       res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
@@ -1321,15 +1413,16 @@ export function createApiApp(): Express {
     res.json({ member: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/members/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/members/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.members.findIndex((m) => m.id === req.params.id && m.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_members', req.params.id);
     state.members.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1375,16 +1468,18 @@ export function createApiApp(): Express {
     res.json({ school: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteWhereEqFromSupabase('school_students', 'school_id', req.params.id);
+    await store.deleteRowFromSupabase('union_schools', req.params.id);
     state.schools.splice(idx, 1);
     state.students = state.students.filter((st) => st.schoolId !== req.params.id);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1445,15 +1540,16 @@ export function createApiApp(): Express {
     res.json({ student: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/students/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/students/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.students.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'শিক্ষার্থী পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('school_students', req.params.id);
     state.students.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1506,20 +1602,22 @@ export function createApiApp(): Express {
     res.json({ event: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/events/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/events/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.events.findIndex((e) => e.id === req.params.id && e.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'ইভেন্ট পাওয়া যায়নি।' });
       return;
     }
+    await store.unlinkEventTransactionsInSupabase(req.params.id);
+    await store.deleteRowFromSupabase('union_events', req.params.id);
     state.events.splice(idx, 1);
     for (const tx of state.transactions) {
       if (tx.eventId === req.params.id) {
         tx.eventId = null;
       }
     }
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1582,15 +1680,16 @@ export function createApiApp(): Express {
     res.json({ transaction: tx });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/transactions/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/transactions/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.transactions.findIndex((t) => t.id === req.params.id && t.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'লেনদেন পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_transactions', req.params.id);
     state.transactions.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1642,15 +1741,16 @@ export function createApiApp(): Express {
     res.json({ meeting: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/meetings/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/meetings/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.meetings.findIndex((m) => m.id === req.params.id && m.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'সিডিউল পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_meetings', req.params.id);
     state.meetings.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1699,15 +1799,16 @@ export function createApiApp(): Express {
     res.json({ item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/gallery/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/gallery/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.gallery.findIndex((g) => g.id === req.params.id && g.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'ছবি পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_gallery', req.params.id);
     state.gallery.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1751,15 +1852,16 @@ export function createApiApp(): Express {
     res.json({ policy: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/policies/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/policies/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.policies.findIndex((p) => p.id === req.params.id && p.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'নীতিমালা পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_policies', req.params.id);
     state.policies.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -1810,20 +1912,22 @@ export function createApiApp(): Express {
     res.json({ fee: item });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/monthly-fees/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/monthly-fees/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.monthlyFees.findIndex((f) => f.id === req.params.id && f.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'তথ্য পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('union_monthly_fees', req.params.id);
     state.monthlyFees.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
   // Main Admin: Union Registered Users Edit & Delete
-  app.patch('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, (req, res) => {
+  app.patch('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const user = state.users.find((u) => u.id === req.params.id && u.unionId === req.params.unionId);
     if (!user) {
@@ -1847,23 +1951,35 @@ export function createApiApp(): Express {
       user.role = req.body.role;
     }
     if (req.body?.isBlocked !== undefined) user.isBlocked = Boolean(req.body.isBlocked);
-    store.persist();
+    const supaRes = await store.upsertUserInSupabase(user);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ user: store.sanitizeUser(user) });
   });
 
-  app.delete('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const idx = state.users.findIndex((u) => u.id === req.params.id && u.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
       return;
     }
+    const supaRes = await store.deleteRowFromSupabase('users', req.params.id);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase থেকে মুছে ফেলা যায়নি।' });
+      return;
+    }
     state.users.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
-  app.patch('/api/main-admin/unions/:id/toggle-block', requireMainAdminAuth, (req, res) => {
+  app.patch('/api/main-admin/unions/:id/toggle-block', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const union = state.unions.find((u) => u.id === req.params.id);
     if (!union) {
@@ -1871,12 +1987,14 @@ export function createApiApp(): Express {
       return;
     }
     union.isBlocked = !union.isBlocked;
-    store.persist();
+    await store.upsertUnionInSupabase(union);
+    store.saveLocalOnly();
     res.json({ union });
   });
 
   // Main Admin: Complete Users & Admins Directory across all 13 unions
-  app.get('/api/main-admin/users', requireMainAdminAuth, (_req, res) => {
+  app.get('/api/main-admin/users', requireMainAdminAuth, async (_req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const unionMap = new Map(state.unions.map((u) => [u.id, u]));
     const users = state.users
@@ -1900,7 +2018,7 @@ export function createApiApp(): Express {
     res.json({ users });
   });
 
-  app.post('/api/main-admin/users', requireMainAdminAuth, (req, res) => {
+  app.post('/api/main-admin/users', requireMainAdminAuth, async (req, res) => {
     const { unionId, name, designation, phone, photoUrl, role, password } = req.body || {};
     const cleanPhone = normalizePhone(phone);
     const cleanName = String(name || '').trim();
@@ -1917,6 +2035,7 @@ export function createApiApp(): Express {
       res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
       return;
     }
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -1931,6 +2050,7 @@ export function createApiApp(): Express {
       role === 'union_admin' || role === 'sub_admin' || role === 'user' ? role : 'user';
     if (chosenRole === 'union_admin') {
       union.isClaimed = true;
+      await store.upsertUnionInSupabase(union);
     }
     const newUser: StoredUser = {
       id: crypto.randomUUID(),
@@ -1945,12 +2065,18 @@ export function createApiApp(): Express {
       isBlocked: false,
       createdAt: new Date().toISOString(),
     };
+    const supaRes = await store.upsertUserInSupabase(newUser);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ অ্যাকাউন্ট সংরক্ষণ ব্যর্থ হয়েছে।' });
+      return;
+    }
     state.users.push(newUser);
-    store.persist();
+    store.saveLocalOnly();
     res.status(201).json({ user: store.sanitizeUser(newUser) });
   });
 
-  app.patch('/api/main-admin/users/:id', requireMainAdminAuth, (req, res) => {
+  app.patch('/api/main-admin/users/:id', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const user = state.users.find((u) => u.id === req.params.id);
     if (!user) {
@@ -1998,23 +2124,35 @@ export function createApiApp(): Express {
       user.passwordHash = hashPassword(pwd);
       user.encryptedCredential = encryptCredential(pwd);
     }
-    store.persist();
+    const supaRes = await store.upsertUserInSupabase(user);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ user: store.sanitizeUser(user) });
   });
 
-  app.delete('/api/main-admin/users/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/users/:id', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const idx = state.users.findIndex((u) => u.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
       return;
     }
+    const supaRes = await store.deleteRowFromSupabase('users', req.params.id);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase থেকে মুছে ফেলা যায়নি।' });
+      return;
+    }
     state.users.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
-  app.patch('/api/main-admin/users/:id/toggle-block', requireMainAdminAuth, (req, res) => {
+  app.patch('/api/main-admin/users/:id/toggle-block', requireMainAdminAuth, async (req, res) => {
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const user = state.users.find((u) => u.id === req.params.id);
     if (!user) {
@@ -2022,16 +2160,22 @@ export function createApiApp(): Express {
       return;
     }
     user.isBlocked = !user.isBlocked;
-    store.persist();
+    const supaRes = await store.upsertUserInSupabase(user);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ user: store.sanitizeUser(user) });
   });
 
-  app.post('/api/main-admin/password-resets/:id/resolve', requireMainAdminAuth, (req, res) => {
+  app.post('/api/main-admin/password-resets/:id/resolve', requireMainAdminAuth, async (req, res) => {
     const { newPassword } = req.body || {};
     if (!newPassword || String(newPassword).length < 6) {
       res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
       return;
     }
+    await store.refreshFromSupabase(true);
     const state = store.getState();
     const resetReq = state.passwordResetRequests.find((r) => r.id === req.params.id);
     if (!resetReq) {
@@ -2047,7 +2191,14 @@ export function createApiApp(): Express {
     user.encryptedCredential = encryptCredential(String(newPassword));
     resetReq.status = 'completed';
     resetReq.resolvedAt = new Date().toISOString();
-    store.persist();
+
+    const supaUserRes = await store.upsertUserInSupabase(user);
+    if (!supaUserRes.ok) {
+      res.status(500).json({ error: supaUserRes.error || 'পাসওয়ার্ড আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    await store.upsertPasswordResetInSupabase(resetReq);
+    store.saveLocalOnly();
     res.json({ request: resetReq });
   });
 
@@ -2069,15 +2220,16 @@ export function createApiApp(): Express {
     res.status(201).json({ slide });
   });
 
-  app.delete('/api/main-admin/slider/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/slider/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.sliderImages.findIndex((s) => s.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'স্লাইড পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('slider_images', req.params.id);
     state.sliderImages.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 
@@ -2137,15 +2289,16 @@ export function createApiApp(): Express {
     res.status(201).json({ director });
   });
 
-  app.delete('/api/main-admin/directors/:id', requireMainAdminAuth, (req, res) => {
+  app.delete('/api/main-admin/directors/:id', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const idx = state.committeeDirectors.findIndex((d) => d.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'পরিচালক পাওয়া যায়নি।' });
       return;
     }
+    await store.deleteRowFromSupabase('committee_directors', req.params.id);
     state.committeeDirectors.splice(idx, 1);
-    store.persist();
+    store.saveLocalOnly();
     res.json({ ok: true });
   });
 

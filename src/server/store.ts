@@ -274,7 +274,7 @@ class BagishikStore {
   private lastSyncAt: string | null = null;
   private lastSyncError: string | null = null;
   private lastHydratedAt = 0;
-  private initPromise: Promise<void> | null = null;
+  private activePullPromise: Promise<void> | null = null;
   private pendingSync: Promise<unknown> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
 
@@ -355,22 +355,33 @@ class BagishikStore {
   }
 
   public async ensureReady(): Promise<void> {
+    await this.refreshFromSupabase(false);
+  }
+
+  public async refreshFromSupabase(force = false): Promise<void> {
     if (!this.supabase) return;
-    const isStaleOnServerless =
-      IS_VERCEL &&
-      this.lastHydratedAt > 0 &&
-      Date.now() - this.lastHydratedAt > 15_000 &&
-      !this.pendingSync;
-    if (!this.initPromise || isStaleOnServerless) {
-      this.initPromise = this.initSupabase()
-        .then(() => {
-          this.lastHydratedAt = Date.now();
-        })
-        .catch(() => {
-          this.initPromise = null;
-        });
+    await this.flushSync();
+    const staleMs = 4_000;
+    const needsPull =
+      force || this.lastHydratedAt === 0 || Date.now() - this.lastHydratedAt > staleMs;
+    if (!needsPull) return;
+
+    if (this.activePullPromise) {
+      await this.activePullPromise;
+      return;
     }
-    await this.initPromise;
+
+    this.activePullPromise = this.initSupabase()
+      .then(() => {
+        this.lastHydratedAt = Date.now();
+      })
+      .catch(() => {
+        // preserve existing in-memory cache on transient errors
+      })
+      .finally(() => {
+        this.activePullPromise = null;
+      });
+    await this.activePullPromise;
   }
 
   public async initSupabase(): Promise<void> {
@@ -421,8 +432,8 @@ class BagishikStore {
         client.from('attendance_records').select('*'),
       ]);
 
-      if (unionsRes.error) {
-        this.lastSyncError = unionsRes.error.message;
+      if (unionsRes.error || usersRes.error) {
+        this.lastSyncError = unionsRes.error?.message || usersRes.error?.message || null;
         return;
       }
 
@@ -443,6 +454,7 @@ class BagishikStore {
         remoteSchools.length > 0 ||
         remoteEvents.length > 0 ||
         remoteTxs.length > 0 ||
+        Boolean((settingsRes.data as Record<string, unknown> | null)?.main_admin_passcode_hash) ||
         (remoteAttTeachers && remoteAttTeachers.length > 0) ||
         (remoteAttRecords && remoteAttRecords.length > 0) ||
         remoteUnions.some((u: { is_claimed?: boolean }) => Boolean(u.is_claimed));
@@ -1036,17 +1048,124 @@ class BagishikStore {
     }
   }
 
-  private async reconcileDeletedIds(table: string, localIds: string[]): Promise<void> {
-    if (!this.supabase) return;
-    const { data, error } = await this.supabase.from(table).select('id');
-    if (error || !data) return;
-    const keepSet = new Set(localIds);
-    const staleIds = data
-      .map((row: { id: string }) => String(row.id))
-      .filter((id) => !keepSet.has(id));
-    if (staleIds.length > 0) {
-      await this.supabase.from(table).delete().in('id', staleIds);
-    }
+  public async upsertUserInSupabase(user: StoredUser): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('users').upsert({
+      id: user.id,
+      union_id: user.unionId,
+      name: user.name,
+      designation: user.designation,
+      phone: user.phone,
+      photo_url: user.photoUrl || '',
+      password_hash: user.passwordHash,
+      encrypted_credential: user.encryptedCredential || '',
+      role: user.role,
+      is_blocked: user.isBlocked,
+      created_at: user.createdAt,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async upsertUnionInSupabase(union: UnionInfo): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('unions').upsert({
+      id: union.id,
+      serial_no: union.serialNo,
+      name: union.name,
+      logo_url: union.logoUrl,
+      contact_facebook: union.contactFacebook,
+      contact_whatsapp: union.contactWhatsapp,
+      contact_emergency: union.contactEmergency,
+      is_claimed: union.isClaimed,
+      is_blocked: union.isBlocked,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async upsertPasswordResetInSupabase(
+    reqItem: PasswordResetRequest
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('password_reset_requests').upsert({
+      id: reqItem.id,
+      user_id: reqItem.userId,
+      union_id: reqItem.unionId,
+      union_name: reqItem.unionName,
+      user_name: reqItem.userName,
+      phone: reqItem.phone,
+      unique_code: reqItem.uniqueCode,
+      status: reqItem.status,
+      created_at: reqItem.createdAt,
+      resolved_at: reqItem.resolvedAt || null,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async upsertAppSettingsInSupabase(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const s = this.state;
+    const { error } = await this.supabase.from('app_settings').upsert({
+      id: 1,
+      app_name: s.globalSettings.appName,
+      app_logo_url: s.globalSettings.appLogoUrl,
+      admin_whatsapp: s.globalSettings.adminWhatsapp,
+      main_admin_passcode_hash: s.mainAdminPasscodeHash,
+      developer_name: s.globalSettings.developer.name,
+      developer_role: s.globalSettings.developer.role,
+      developer_photo_url: s.globalSettings.developer.photoUrl,
+      developer_facebook: s.globalSettings.developer.facebook,
+      developer_whatsapp: s.globalSettings.developer.whatsapp,
+      developer_telegram: s.globalSettings.developer.telegram,
+      developer_linkedin: s.globalSettings.developer.linkedin,
+      developer_twitter: s.globalSettings.developer.twitter,
+      developer_portfolio: s.globalSettings.developer.portfolio,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async deleteRowFromSupabase(
+    table: string,
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from(table).delete().eq('id', id);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  }
+
+  public async deleteWhereEqFromSupabase(
+    table: string,
+    column: string,
+    value: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from(table).delete().eq(column, value);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  }
+
+  public async unlinkEventTransactionsInSupabase(
+    eventId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase
+      .from('union_transactions')
+      .update({ event_id: null })
+      .eq('event_id', eventId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
   }
 
   public async syncToSupabase(): Promise<{ ok: boolean; message: string }> {
@@ -1061,12 +1180,15 @@ class BagishikStore {
       const client = this.supabase!;
       const s = this.state;
       try {
-        const checkErr = (res: { error: { message: string } | null }) => {
-          if (res.error) throw new Error(res.error.message);
+        const checkAll = (results: Array<{ error: { message: string } | null }>) => {
+          for (const res of results) {
+            if (res.error) throw new Error(res.error.message);
+          }
         };
 
-        checkErr(
-          await client.from('app_settings').upsert({
+        // Stage 1: Root & parent tables in parallel
+        const stage1: Array<PromiseLike<{ error: { message: string } | null }>> = [
+          client.from('app_settings').upsert({
             id: 1,
             app_name: s.globalSettings.appName,
             app_logo_url: s.globalSettings.appLogoUrl,
@@ -1081,12 +1203,12 @@ class BagishikStore {
             developer_linkedin: s.globalSettings.developer.linkedin,
             developer_twitter: s.globalSettings.developer.twitter,
             developer_portfolio: s.globalSettings.developer.portfolio,
-          })
-        );
+          }),
+        ];
 
         if (s.unions.length > 0) {
-          checkErr(
-            await client.from('unions').upsert(
+          stage1.push(
+            client.from('unions').upsert(
               s.unions.map((u) => ({
                 id: u.id,
                 serial_no: u.serialNo,
@@ -1103,8 +1225,8 @@ class BagishikStore {
         }
 
         if (s.sliderImages.length > 0) {
-          checkErr(
-            await client.from('slider_images').upsert(
+          stage1.push(
+            client.from('slider_images').upsert(
               s.sliderImages.map((sl, idx) => ({
                 id: sl.id,
                 image_url: sl.imageUrl,
@@ -1117,8 +1239,8 @@ class BagishikStore {
         }
 
         if (s.committeeDirectors.length > 0) {
-          checkErr(
-            await client.from('committee_directors').upsert(
+          stage1.push(
+            client.from('committee_directors').upsert(
               s.committeeDirectors.map((d, idx) => ({
                 id: d.id,
                 name: d.name,
@@ -1131,9 +1253,14 @@ class BagishikStore {
           );
         }
 
+        checkAll(await Promise.all(stage1));
+
+        // Stage 2: Union-level tables in parallel
+        const stage2: Array<PromiseLike<{ error: { message: string } | null }>> = [];
+
         if (s.users.length > 0) {
-          checkErr(
-            await client.from('users').upsert(
+          stage2.push(
+            client.from('users').upsert(
               s.users.map((u) => ({
                 id: u.id,
                 union_id: u.unionId,
@@ -1152,8 +1279,8 @@ class BagishikStore {
         }
 
         if (s.schools.length > 0) {
-          checkErr(
-            await client.from('union_schools').upsert(
+          stage2.push(
+            client.from('union_schools').upsert(
               s.schools.map((sc) => ({
                 id: sc.id,
                 union_id: sc.unionId,
@@ -1168,8 +1295,8 @@ class BagishikStore {
         }
 
         if (s.events.length > 0) {
-          checkErr(
-            await client.from('union_events').upsert(
+          stage2.push(
+            client.from('union_events').upsert(
               s.events.map((ev) => ({
                 id: ev.id,
                 union_id: ev.unionId,
@@ -1184,28 +1311,9 @@ class BagishikStore {
           );
         }
 
-        if (s.passwordResetRequests.length > 0) {
-          checkErr(
-            await client.from('password_reset_requests').upsert(
-              s.passwordResetRequests.map((r) => ({
-                id: r.id,
-                user_id: r.userId,
-                union_id: r.unionId,
-                union_name: r.unionName,
-                user_name: r.userName,
-                phone: r.phone,
-                unique_code: r.uniqueCode,
-                status: r.status,
-                created_at: r.createdAt,
-                resolved_at: r.resolvedAt || null,
-              }))
-            )
-          );
-        }
-
         if (s.policies.length > 0) {
-          checkErr(
-            await client.from('union_policies').upsert(
+          stage2.push(
+            client.from('union_policies').upsert(
               s.policies.map((p) => ({
                 id: p.id,
                 union_id: p.unionId,
@@ -1218,8 +1326,8 @@ class BagishikStore {
         }
 
         if (s.birthdayCards.length > 0) {
-          checkErr(
-            await client.from('union_birthday_cards').upsert(
+          stage2.push(
+            client.from('union_birthday_cards').upsert(
               s.birthdayCards.map((c) => ({
                 id: c.id,
                 union_id: c.unionId,
@@ -1234,8 +1342,8 @@ class BagishikStore {
         }
 
         if (s.gallery.length > 0) {
-          checkErr(
-            await client.from('union_gallery').upsert(
+          stage2.push(
+            client.from('union_gallery').upsert(
               s.gallery.map((g) => ({
                 id: g.id,
                 union_id: g.unionId,
@@ -1248,8 +1356,8 @@ class BagishikStore {
         }
 
         if (s.monthlyFees.length > 0) {
-          checkErr(
-            await client.from('union_monthly_fees').upsert(
+          stage2.push(
+            client.from('union_monthly_fees').upsert(
               s.monthlyFees.map((f) => ({
                 id: f.id,
                 union_id: f.unionId,
@@ -1266,8 +1374,8 @@ class BagishikStore {
         }
 
         if (s.meetings.length > 0) {
-          checkErr(
-            await client.from('union_meetings').upsert(
+          stage2.push(
+            client.from('union_meetings').upsert(
               s.meetings.map((m) => ({
                 id: m.id,
                 union_id: m.unionId,
@@ -1285,8 +1393,8 @@ class BagishikStore {
         }
 
         if (s.members.length > 0) {
-          checkErr(
-            await client.from('union_members').upsert(
+          stage2.push(
+            client.from('union_members').upsert(
               s.members.map((m) => ({
                 id: m.id,
                 union_id: m.unionId,
@@ -1301,9 +1409,35 @@ class BagishikStore {
           );
         }
 
+        if (stage2.length > 0) {
+          checkAll(await Promise.all(stage2));
+        }
+
+        // Stage 3: Child tables referencing users/schools/events
+        const stage3: Array<PromiseLike<{ error: { message: string } | null }>> = [];
+
+        if (s.passwordResetRequests.length > 0) {
+          stage3.push(
+            client.from('password_reset_requests').upsert(
+              s.passwordResetRequests.map((r) => ({
+                id: r.id,
+                user_id: r.userId,
+                union_id: r.unionId,
+                union_name: r.unionName,
+                user_name: r.userName,
+                phone: r.phone,
+                unique_code: r.uniqueCode,
+                status: r.status,
+                created_at: r.createdAt,
+                resolved_at: r.resolvedAt || null,
+              }))
+            )
+          );
+        }
+
         if (s.students.length > 0) {
-          checkErr(
-            await client.from('school_students').upsert(
+          stage3.push(
+            client.from('school_students').upsert(
               s.students.map((st) => ({
                 id: st.id,
                 union_id: st.unionId,
@@ -1319,8 +1453,8 @@ class BagishikStore {
         }
 
         if (s.transactions.length > 0) {
-          checkErr(
-            await client.from('union_transactions').upsert(
+          stage3.push(
+            client.from('union_transactions').upsert(
               s.transactions.map((tx) => ({
                 id: tx.id,
                 union_id: tx.unionId,
@@ -1338,27 +1472,9 @@ class BagishikStore {
           );
         }
 
-        // Reconcile deletions bottom-up for core 16 tables (attendance tables are managed directly/atomically to stay in sync with the external Attendance App)
-        await this.reconcileDeletedIds('union_transactions', s.transactions.map((x) => x.id));
-        await this.reconcileDeletedIds('school_students', s.students.map((x) => x.id));
-        await this.reconcileDeletedIds('union_events', s.events.map((x) => x.id));
-        await this.reconcileDeletedIds('union_schools', s.schools.map((x) => x.id));
-        await this.reconcileDeletedIds('union_members', s.members.map((x) => x.id));
-        await this.reconcileDeletedIds('union_meetings', s.meetings.map((x) => x.id));
-        await this.reconcileDeletedIds('union_monthly_fees', s.monthlyFees.map((x) => x.id));
-        await this.reconcileDeletedIds('union_gallery', s.gallery.map((x) => x.id));
-        await this.reconcileDeletedIds('union_birthday_cards', s.birthdayCards.map((x) => x.id));
-        await this.reconcileDeletedIds('union_policies', s.policies.map((x) => x.id));
-        await this.reconcileDeletedIds(
-          'password_reset_requests',
-          s.passwordResetRequests.map((x) => x.id)
-        );
-        await this.reconcileDeletedIds('users', s.users.map((x) => x.id));
-        await this.reconcileDeletedIds('slider_images', s.sliderImages.map((x) => x.id));
-        await this.reconcileDeletedIds(
-          'committee_directors',
-          s.committeeDirectors.map((x) => x.id)
-        );
+        if (stage3.length > 0) {
+          checkAll(await Promise.all(stage3));
+        }
 
         await this.pullAttendanceFromSupabase();
 
@@ -1479,10 +1595,30 @@ class BagishikStore {
     return this.state;
   }
 
+  public saveLocalOnly(): void {
+    this.saveState();
+  }
+
   public persist(): void {
     this.saveState();
     if (this.supabase) {
       this.pendingSync = this.syncToSupabase();
+    }
+  }
+
+  public async persistAndSync(): Promise<{ ok: boolean; message: string }> {
+    this.saveState();
+    if (!this.supabase) {
+      return { ok: true, message: 'Saved locally' };
+    }
+    const p = this.syncToSupabase();
+    this.pendingSync = p;
+    try {
+      return await p;
+    } finally {
+      if (this.pendingSync === p) {
+        this.pendingSync = null;
+      }
     }
   }
 

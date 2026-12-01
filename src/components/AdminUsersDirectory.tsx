@@ -9,6 +9,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -264,14 +265,28 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCreateForm((v) => !v)}
-            className="min-h-[38px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{showCreateForm ? 'বন্ধ করুন' : 'নতুন ইউজার / এডমিন যোগ'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setLoading(true);
+                await Promise.all([loadUsers(), onRefreshOverview()]);
+              }}
+              className="min-h-[38px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#6D4AFF]"
+              title="Supabase থেকে সর্বশেষ ইউজার তালিকা রিফ্রেশ করুন"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>রিফ্রেশ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateForm((v) => !v)}
+              className="min-h-[38px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{showCreateForm ? 'বন্ধ করুন' : 'নতুন ইউজার / এডমিন যোগ'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Create User Form */}
