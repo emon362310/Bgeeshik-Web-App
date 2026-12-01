@@ -35,6 +35,7 @@ import {
 } from '../types/bagishik.ts';
 import { BirthdayCardStudio } from './BirthdayCardStudio.tsx';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
+import { PWAInstallDrawerCard } from './PWAInstallBanner.tsx';
 
 export type DrawerPageType = 'contact' | 'policies' | 'birthday' | 'about' | null;
 
@@ -274,6 +275,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                   </div>
                 </motion.button>
               ))}
+
+              {/* Download App button right below "Apps সম্পর্কে জানুন" */}
+              <PWAInstallDrawerCard onToast={onToast} />
             </div>
 
             {/* Footer Logout */}

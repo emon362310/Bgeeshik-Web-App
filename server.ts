@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
@@ -322,13 +323,14 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/auth/register-user', async (req, res) => {
-    const { unionId, name, phone, photoUrl, password, confirmPassword } = req.body || {};
+    const { unionId, name, designation, phone, photoUrl, password, confirmPassword } = req.body || {};
     const cleanPhone = normalizePhone(phone);
     const cleanName = String(name || '').trim();
+    const cleanDesignation = String(designation || '').trim();
     const cleanPhoto = String(photoUrl || '').trim();
 
-    if (!unionId || !cleanName || !cleanPhone || !password) {
-      res.status(400).json({ error: 'অনুগ্রহ করে সকল তথ্য সঠিকভাবে পূরণ করুন।' });
+    if (!unionId || !cleanName || !cleanDesignation || !cleanPhone || !password) {
+      res.status(400).json({ error: 'অনুগ্রহ করে পদবীসহ সকল প্রয়োজনীয় তথ্য সঠিকভাবে পূরণ করুন।' });
       return;
     }
     if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
@@ -364,7 +366,7 @@ export function createApiApp(): Express {
       id: crypto.randomUUID(),
       unionId,
       name: cleanName,
-      designation: 'ইউনিয়ন সদস্য',
+      designation: cleanDesignation,
       phone: cleanPhone,
       photoUrl: cleanPhoto,
       passwordHash: hashPassword(String(password)),
@@ -2666,6 +2668,7 @@ export function createApiApp(): Express {
 
 async function startServer() {
   const app = createApiApp();
+  const httpServer = http.createServer(app);
 
   // Hydrate initial store state from Supabase if configured
   await store.ensureReady();
@@ -2674,9 +2677,15 @@ async function startServer() {
   // VITE / STATIC SERVING
   // --------------------------------------------------------------------------
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: true,
+        ws: { server: httpServer },
+        watch: hmrDisabled ? null : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2688,7 +2697,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Bagishik server running on http://0.0.0.0:${PORT}`);
   });
 }

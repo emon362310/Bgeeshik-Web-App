@@ -228,6 +228,19 @@
       "role": "union_admin",
       "isBlocked": false,
       "createdAt": "2026-11-30T12:20:19.736+00:00"
+    },
+    {
+      "id": "38d51fcc-f9d8-4df9-a51b-9a9b9afac834",
+      "unionId": "union-01",
+      "name": "Kumar Nath",
+      "designation": "ইউনিয়ন সদস্য",
+      "phone": "01836656058",
+      "photoUrl": "",
+      "passwordHash": "468483eff1f628bd8c4ee8404e5ec26c:7f8b5645aa40d3747561ec155f2c5d32ade180d7c0e596450079bcfbc3652a0c343dcfc2fbf43af5a0493b7e1b1384ad2aae23b71be02906451dbf9914cbb462",
+      "encryptedCredential": "f5a7b12315d553547d52992a:7af4478197443f138b683fa21563d3c9:7a5ec93db96a",
+      "role": "user",
+      "isBlocked": false,
+      "createdAt": "2026-12-01T15:08:20.69+00:00"
     }
   ],
   "passwordResetRequests": [

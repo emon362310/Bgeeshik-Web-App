@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#087A82" />
+      <stop offset="55%" stop-color="#0E9AA3" />
+      <stop offset="100%" stop-color="#17BFC8" />
+    </linearGradient>
+    <linearGradient id="gold" x1="156" y1="110" x2="356" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="184" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="6" />
+  <circle cx="256" cy="256" r="146" fill="#FFFFFF" fill-opacity="0.10" stroke="#FDE68A" stroke-opacity="0.55" stroke-width="4" />
+  <!-- Stylized Sacred Flame / Diya -->
+  <path d="M256 122C256 122 292 162 292 190C292 210 276 226 256 226C236 226 220 210 220 190C220 162 256 122 256 122Z" fill="url(#gold)" />
+  <path d="M256 154C256 154 274 176 274 192C274 202 266 210 256 210C246 210 238 202 238 192C238 176 256 154 256 154Z" fill="#FFFBEB" />
+  <!-- Open Gita Book Pages -->
+  <path d="M138 258C138 247 147 238 158 238H218C236 238 250 247 256 260C262 247 276 238 294 238H354C365 238 374 247 374 258V346C374 357 365 366 354 366H284C271 366 261 372 256 380C251 372 241 366 228 366H158C147 366 138 357 138 346V258Z" fill="#FFFFFF" />
+  <path d="M256 260V378" stroke="#0C8C96" stroke-width="6" stroke-linecap="round" />
+  <path d="M168 274H224M168 302H224M168 330H214" stroke="#0E9AA3" stroke-width="8" stroke-linecap="round" />
+  <path d="M288 274H344M288 302H344M298 330H344" stroke="#0E9AA3" stroke-width="8" stroke-linecap="round" />
+  <!-- Lotus Pedestal Base -->
+  <path d="M196 392C216 376 296 376 316 392C294 404 218 404 196 392Z" fill="url(#gold)" />
+</svg>

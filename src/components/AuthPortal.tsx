@@ -108,10 +108,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     try {
       const endpoint =
         registerMode === 'union' ? '/api/auth/register-union' : '/api/auth/register-user';
-      const payload =
-        registerMode === 'union'
-          ? { unionId, name, designation, phone, photoUrl, password, confirmPassword }
-          : { unionId, name, phone, photoUrl, password, confirmPassword };
+      const payload = { unionId, name, designation, phone, photoUrl, password, confirmPassword };
       const res = await apiFetch<{ user: AppUser }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -440,20 +437,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     />
                   </div>
 
-                  {/* ৩ - ইউনিয়নের কোন পদে রয়েছেন? (Union Register only) */}
-                  {registerMode === 'union' && (
-                    <div className="relative">
-                      <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={designation}
-                        onChange={(e) => setDesignation(e.target.value)}
-                        placeholder="৩. ইউনিয়নের কোন পদে রয়েছেন?"
-                        required
-                        className="w-full min-h-[46px] pl-11 pr-4 py-2.5 rounded-2xl bg-[#F3F6F7] dark:bg-[#19262C] border border-transparent focus:border-[#13B4BC] text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
-                      />
-                    </div>
-                  )}
+                  {/* ৩ - আপনার পদবী (ইউনিয়ন ও ইউজার উভয়ের জন্য) */}
+                  <div className="relative">
+                    <ShieldCheck className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={designation}
+                      onChange={(e) => setDesignation(e.target.value)}
+                      placeholder={
+                        registerMode === 'union'
+                          ? '৩. ইউনিয়নের কোন পদে রয়েছেন?'
+                          : '৩. আপনার পদবী লিখুন (যেমন: সাধারণ সদস্য / প্রচার সম্পাদক)'
+                      }
+                      required
+                      className="w-full min-h-[46px] pl-11 pr-4 py-2.5 rounded-2xl bg-[#F3F6F7] dark:bg-[#19262C] border border-transparent focus:border-[#13B4BC] text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
+                    />
+                  </div>
 
                   {/* ৪ - আপনার নাম্বার */}
                   <div className="relative">
@@ -462,11 +461,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder={
-                        registerMode === 'union'
-                          ? '৪. আপনার মোবাইল নাম্বার'
-                          : '৩. আপনার মোবাইল নাম্বার'
-                      }
+                      placeholder="৪. আপনার মোবাইল নাম্বার"
                       required
                       className="w-full min-h-[46px] pl-11 pr-4 py-2.5 rounded-2xl bg-[#F3F6F7] dark:bg-[#19262C] border border-transparent focus:border-[#13B4BC] text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none"
                     />
@@ -479,11 +474,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       type={showPass ? 'text' : 'password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={
-                        registerMode === 'union'
-                          ? '৫. নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)'
-                          : '৪. নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)'
-                      }
+                      placeholder="৫. নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)"
                       required
                       minLength={6}
                       className="w-full min-h-[46px] pl-11 pr-11 py-2.5 rounded-2xl bg-[#F3F6F7] dark:bg-[#19262C] border border-transparent focus:border-[#13B4BC] text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -504,9 +495,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       type={showPass ? 'text' : 'password'}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder={
-                        registerMode === 'union' ? '৬. কনফার্ম পাসওয়ার্ড' : '৫. কনফার্ম পাসওয়ার্ড'
-                      }
+                      placeholder="৬. কনফার্ম পাসওয়ার্ড"
                       required
                       minLength={6}
                       className="w-full min-h-[46px] pl-11 pr-4 py-2.5 rounded-2xl bg-[#F3F6F7] dark:bg-[#19262C] border border-transparent focus:border-[#13B4BC] text-sm text-slate-900 dark:text-slate-100 focus:outline-none"

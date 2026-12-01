@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AuthPortal } from './components/AuthPortal.tsx';
 import { ToastBanner, type ToastMessage } from './components/CommonUI.tsx';
 import { MainAdminPanel } from './components/MainAdminPanel.tsx';
+import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
 import { UnionWorkspace } from './components/UnionWorkspace.tsx';
 import { apiFetch } from './lib/api.ts';
 import type { AppUser, GlobalSettings } from './types/bagishik.ts';
@@ -153,6 +154,7 @@ export default function App() {
   return (
     <>
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      <OfflineIndicator />
       {currentUser ? (
         <UnionWorkspace
           user={currentUser}
