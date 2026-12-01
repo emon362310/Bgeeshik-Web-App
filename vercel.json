@@ -3,12 +3,16 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/**/*.ts": {
+    "api/index.ts": {
       "includeFiles": "supabase_schema.sql",
       "maxDuration": 30
     }
   },
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__vercel_path=$1"
+    },
     {
       "source": "/((?!api/|assets/|src/assets/|.*\\..*).*)",
       "destination": "/index.html"
