@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AuthPortal } from './components/AuthPortal.tsx';
 import { ToastBanner, type ToastMessage } from './components/CommonUI.tsx';
 import { MainAdminPanel } from './components/MainAdminPanel.tsx';
 import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
 import { UnionWorkspace } from './components/UnionWorkspace.tsx';
 import { apiFetch } from './lib/api.ts';
+import { VIEW_TRANSITION, VIEW_VARIANTS } from './lib/motionPresets.ts';
 import type { AppUser, GlobalSettings } from './types/bagishik.ts';
 
 interface BootstrapPayload {
@@ -105,14 +107,14 @@ export default function App() {
   // Completely Separate Main Admin Panel (/admin)
   if (isAdminRoute) {
     return (
-      <>
+      <MotionConfig reducedMotion="user">
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
         <MainAdminPanel
           theme={theme}
           onToggleTheme={toggleTheme}
           onToast={showToast}
         />
-      </>
+      </MotionConfig>
     );
   }
 
@@ -152,29 +154,49 @@ export default function App() {
   }
 
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       <OfflineIndicator />
-      {currentUser ? (
-        <UnionWorkspace
-          user={currentUser}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onLogout={handleLogout}
-          onToast={showToast}
-        />
-      ) : (
-        <AuthPortal
-          globalSettings={bootstrap.globalSettings}
-          unions={bootstrap.unions}
-          blockedNotice={blockedNotice}
-          onAuthenticated={(u) => {
-            setBlockedNotice(null);
-            setCurrentUser(u);
-          }}
-          onToast={showToast}
-        />
-      )}
-    </>
+      <AnimatePresence mode="wait">
+        {currentUser ? (
+          <motion.div
+            key="workspace-view"
+            variants={VIEW_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={VIEW_TRANSITION}
+          >
+            <UnionWorkspace
+              user={currentUser}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onLogout={handleLogout}
+              onToast={showToast}
+            />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="auth-view"
+            variants={VIEW_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={VIEW_TRANSITION}
+          >
+            <AuthPortal
+              globalSettings={bootstrap.globalSettings}
+              unions={bootstrap.unions}
+              blockedNotice={blockedNotice}
+              onAuthenticated={(u) => {
+                setBlockedNotice(null);
+                setCurrentUser(u);
+              }}
+              onToast={showToast}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </MotionConfig>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   Award,
@@ -24,7 +25,6 @@ import {
   Search,
   Send,
   Settings,
-  ShieldAlert,
   Sliders,
   Sun,
   Trash2,
@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, formatBdt, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import type {
   CommitteeDirector,
   GlobalSettings,
@@ -185,6 +186,7 @@ function DonutChart({
                 strokeDasharray={`${dash} ${circumference}`}
                 strokeDashoffset={-offset}
                 strokeLinecap="butt"
+                style={{ transition: 'stroke-dasharray 550ms cubic-bezier(0.22, 1, 0.36, 1), stroke-dashoffset 550ms cubic-bezier(0.22, 1, 0.36, 1)' }}
               />
             );
             offset += dash;
@@ -269,6 +271,14 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   const [copiedSql, setCopiedSql] = useState(false);
   const [supabaseStatusMsg, setSupabaseStatusMsg] = useState('');
   const [supabaseSyncBusy, setSupabaseSyncBusy] = useState(false);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'Bageeshik Admin';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
 
   const loadStatus = async () => {
     try {
@@ -624,15 +634,21 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     return (
       <div className="min-h-screen flex items-center justify-center px-4 bg-[#F6F7FB] dark:bg-[#0D101B] text-slate-900 dark:text-slate-100">
         <div className="w-full max-w-md bg-white dark:bg-[#151828] rounded-3xl border border-slate-200/80 dark:border-slate-800 p-8 shadow-xl space-y-6">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#6D4AFF] to-[#8B5CF6] text-white flex items-center justify-center shadow-lg shadow-indigo-500/25">
-              <ShieldAlert className="w-6 h-6" />
+          <div className="flex flex-col items-center text-center gap-3">
+            <div className="p-1.5 rounded-full bg-gradient-to-br from-[#6D4AFF]/20 to-[#13B4BC]/25 border border-slate-200/80 dark:border-slate-700/70 shadow-md">
+              <LogoBadge
+                src="https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg"
+                alt="Bageeshik Admin"
+                sizeClass="w-20 h-20"
+              />
             </div>
             <div>
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Bageeshik Admin
+              </h1>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                 কেন্দ্রীয় নিয়ন্ত্রণ কনসোল
               </p>
-              <h1 className="text-lg font-bold">বাগীশিক মেইন এডমিন প্যানেল</h1>
             </div>
           </div>
 
@@ -773,7 +789,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     },
     slider: {
       title: 'হোমপেজ স্লাইডার কন্ট্রোল',
-      subtitle: 'সকল ইউনিয়নের হোমপেজে ২ সেকেন্ড পরপর প্রদর্শিত ইমেজ স্লাইডার পরিচালনা করুন।',
+      subtitle: 'সকল ইউনিয়নের হোমপেজে ৩.৫ সেকেন্ড পরপর প্রদর্শিত ইমেজ স্লাইডার পরিচালনা করুন।',
     },
     settings: {
       title: 'অ্যাপ সেটিংস ও নিরাপত্তা',
@@ -889,10 +905,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
           {/* Sidebar Brand Logo */}
           <div className="h-16 px-5 flex items-center justify-between">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#6D4AFF] to-[#9333EA] flex items-center justify-center shadow-lg shadow-indigo-600/30 shrink-0">
-                <ShieldAlert className="w-5 h-5 text-white" />
-              </div>
-              <span className="text-base font-bold tracking-tight truncate">বাগীশিক প্রো</span>
+              <LogoBadge
+                src="https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg"
+                alt="Bageeshik Admin"
+                sizeClass="w-9 h-9"
+              />
+              <span className="text-base font-bold tracking-tight truncate">Bageeshik Admin</span>
             </div>
             <button
               type="button"
@@ -903,7 +921,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
             </button>
           </div>
 
-          {/* Sidebar Nav Items */}
+          {/* Sidebar Nav Items with Video-Matched Sliding Active Indicator */}
           <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
             {sidebarItems.map((item) => {
               const active = section === item.id;
@@ -914,19 +932,27 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                   onClick={() => {
                     setSection(item.id);
                     setSidebarOpen(false);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className={`w-full min-h-[42px] px-3.5 py-2.5 rounded-xl text-[13px] font-medium flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                  className={`relative w-full min-h-[42px] px-3.5 py-2.5 rounded-xl text-[13px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white font-semibold shadow-lg shadow-indigo-600/30'
+                      ? 'text-white font-semibold'
                       : 'text-slate-400 hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  <span className="flex items-center gap-3 truncate">
+                  {active && (
+                    <motion.span
+                      layoutId="admin-sidebar-active-pill"
+                      transition={NAV_SPRING}
+                      className="absolute inset-0 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] shadow-lg shadow-indigo-600/30"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-3 truncate">
                     {item.icon}
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-[#6D4AFF] text-white text-[11px] font-mono tabular-nums border border-white/20">
+                    <span className="relative z-10 px-2 py-0.5 rounded-full bg-[#6D4AFF] text-white text-[11px] font-mono tabular-nums border border-white/20">
                       {item.badge}
                     </span>
                   )}
@@ -1075,12 +1101,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
 
               <div className="hidden md:flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-xl bg-white dark:bg-[#151828] border border-slate-200/80 dark:border-slate-800">
                 <LogoBadge
-                  src={overview?.globalSettings.appLogoUrl}
-                  alt="Admin"
+                  src={overview?.globalSettings.appLogoUrl || 'https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg'}
+                  alt="Bageeshik Admin"
                   sizeClass="w-7 h-7"
                 />
                 <div className="leading-tight">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white">মেইন এডমিন</p>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">Bageeshik Admin</p>
                   <p className="text-[10px] text-slate-500">সিস্টেম প্রধান</p>
                 </div>
               </div>
@@ -1092,7 +1118,16 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
           {!overview ? (
             <div className="p-12 text-center text-sm text-slate-500">তথ্য লোড হচ্ছে...</div>
           ) : (
-            <>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={section}
+                variants={VIEW_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                transition={VIEW_TRANSITION}
+                className="space-y-5"
+              >
               {/* ============================================================
                   1. OVERVIEW DASHBOARD (DASHPRO EXACT CLEAN LAYOUT)
                  ============================================================ */}
@@ -1191,21 +1226,40 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                     {/* Left: Visitors Overview -> Union Performance Line Chart */}
                     <div className="lg:col-span-7 bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs flex flex-col justify-between">
-                      <div className="flex items-center justify-between gap-3 mb-4">
+                      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
                         <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                           ১৩টি ইউনিয়নের কার্যক্রম বিশ্লেষণ
                         </h2>
-                        <select
-                          value={chartMetric}
-                          onChange={(e) =>
-                            setChartMetric(e.target.value as 'score' | 'students' | 'events')
-                          }
-                          className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
-                        >
-                          <option value="score">মোট স্কোর</option>
-                          <option value="students">শিক্ষার্থী সংখ্যা</option>
-                          <option value="events">ইভেন্ট সংখ্যা</option>
-                        </select>
+                        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0D101B] border border-slate-200/70 dark:border-slate-800">
+                          {[
+                            { id: 'score' as const, label: 'মোট স্কোর' },
+                            { id: 'students' as const, label: 'শিক্ষার্থী' },
+                            { id: 'events' as const, label: 'ইভেন্ট' },
+                          ].map((m) => {
+                            const activeMetric = chartMetric === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => setChartMetric(m.id)}
+                                className={`relative px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                  activeMetric
+                                    ? 'text-white'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                {activeMetric && (
+                                  <motion.span
+                                    layoutId="admin-chart-metric-pill"
+                                    transition={NAV_SPRING}
+                                    className="absolute inset-0 rounded-lg bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] shadow-xs"
+                                  />
+                                )}
+                                <span className="relative z-10">{m.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       <div className="relative w-full overflow-x-auto">
@@ -1248,17 +1302,24 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                           })}
 
                           {/* Gradient Area + Line */}
-                          {areaPolygon && <polygon points={areaPolygon} fill="url(#unionAreaGrad)" />}
-                          {linePolyline && (
-                            <polyline
-                              fill="none"
-                              stroke="#6D4AFF"
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              points={linePolyline}
-                            />
-                          )}
+                          <motion.g
+                            key={chartMetric}
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={VIEW_TRANSITION}
+                          >
+                            {areaPolygon && <polygon points={areaPolygon} fill="url(#unionAreaGrad)" />}
+                            {linePolyline && (
+                              <polyline
+                                fill="none"
+                                stroke="#6D4AFF"
+                                strokeWidth="2.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                points={linePolyline}
+                              />
+                            )}
+                          </motion.g>
 
                           {/* Interactive Nodes + X-axis labels */}
                           {svgCoords.map((pt, idx) => {
@@ -1274,10 +1335,10 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                                 }}
                                 className="cursor-pointer"
                               >
-                                <circle
+                                <motion.circle
                                   cx={pt.x}
-                                  cy={pt.y}
-                                  r={isHovered ? 6 : 4}
+                                  animate={{ cy: pt.y, r: isHovered ? 6 : 4 }}
+                                  transition={NAV_SPRING}
                                   fill="#FFFFFF"
                                   stroke="#6D4AFF"
                                   strokeWidth="2.5"
@@ -2335,7 +2396,8 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                   </div>
                 </div>
               )}
-            </>
+              </motion.div>
+            </AnimatePresence>
           )}
         </main>
       </div>

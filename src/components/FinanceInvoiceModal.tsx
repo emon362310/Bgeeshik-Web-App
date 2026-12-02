@@ -266,7 +266,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       // Top-right Motto
       ctx.save();
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '600 26px "Hind Siliguri", sans-serif';
+      ctx.font = '600 26px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'right';
       ctx.fillText('সেবা  •  সংহতি  •  উন্নয়ন', W - 46, 52);
       ctx.restore();
@@ -296,7 +296,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
         ctx.fillStyle = '#0B4694';
         ctx.fillRect(logoCx - logoR, logoCy - logoR, logoR * 2, logoR * 2);
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 34px "Hind Siliguri", sans-serif';
+        ctx.font = 'bold 34px "Noto Sans Bengali", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText('বাগীশিক', logoCx, logoCy + 12);
       }
@@ -313,16 +313,16 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       const headerCenterX = 720;
       ctx.textAlign = 'center';
       ctx.fillStyle = '#0A3570';
-      ctx.font = '800 50px "Hind Siliguri", sans-serif';
+      ctx.font = '800 50px "Noto Sans Bengali", sans-serif';
       ctx.fillText(union.name, headerCenterX, 186, 860);
 
       // Address line
       ctx.fillStyle = '#1E293B';
-      ctx.font = '600 28px "Hind Siliguri", sans-serif';
+      ctx.font = '600 28px "Noto Sans Bengali", sans-serif';
       ctx.fillText(`📍 ${unionAddress}`, headerCenterX, 236, 840);
 
       // Phone line
-      ctx.font = '700 26px "Hind Siliguri", sans-serif';
+      ctx.font = '700 26px "Noto Sans Bengali", sans-serif';
       ctx.fillText(`📞 ${unionPhone}`, headerCenterX, 278, 840);
 
       // Decorative Horizontal Line + Diamonds
@@ -404,10 +404,10 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '800 42px "Hind Siliguri", sans-serif';
+      ctx.font = '800 42px "Noto Sans Bengali", sans-serif';
       ctx.fillText('ইনভয়েস', W / 2, by + 48);
       ctx.fillStyle = '#E2EEFF';
-      ctx.font = '600 22px "Hind Siliguri", sans-serif';
+      ctx.font = '600 22px "Noto Sans Bengali", sans-serif';
       ctx.fillText('———  (INVOICE)  ———', W / 2, by + 79);
       ctx.restore();
 
@@ -426,7 +426,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
 
       ctx.textAlign = 'left';
       ctx.fillStyle = '#0F172A';
-      ctx.font = '600 24px "Hind Siliguri", sans-serif';
+      ctx.font = '600 24px "Noto Sans Bengali", sans-serif';
       ctx.fillText(`ইনভয়েস নং`, 82, boxY + 42);
       ctx.fillText(`:  ${invoiceNo}`, 215, boxY + 42);
       ctx.fillText(`তারিখ`, 82, boxY + 84);
@@ -458,12 +458,12 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fill();
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 24px "Hind Siliguri", sans-serif';
+      ctx.font = '700 24px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('প্রাপকঃ', rBoxX + 22, boxY + 29);
 
       ctx.fillStyle = '#0F172A';
-      ctx.font = '600 22px "Hind Siliguri", sans-serif';
+      ctx.font = '600 22px "Noto Sans Bengali", sans-serif';
       ctx.fillText(`নামঃ  ${recipientName || '____________________________________'}`, rBoxX + 20, boxY + 74, rBoxW - 40);
       ctx.fillText(`ঠিকানাঃ  ${recipientAddress || '__________________________________'}`, rBoxX + 20, boxY + 108, rBoxW - 40);
       ctx.fillText(`মোবাইলঃ  ${recipientPhone || '_________________________________'}`, rBoxX + 20, boxY + 140, rBoxW - 40);
@@ -500,7 +500,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fillRect(tableX, tableY, tableW, headerH);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 24px "Hind Siliguri", sans-serif';
+      ctx.font = '700 24px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('ক্রমিক', colX[0] + colWidths[0] / 2, tableY + 32);
       ctx.fillText('নং', colX[0] + colWidths[0] / 2, tableY + 60);
@@ -530,7 +530,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
         if (tx) {
           const isIncome = tx.txType === 'income';
           ctx.fillStyle = '#0F172A';
-          ctx.font = '600 22px "Hind Siliguri", sans-serif';
+          ctx.font = '600 22px "Noto Sans Bengali", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText(toBengaliDigits(r + 1), colX[0] + colWidths[0] / 2, curY + 37);
 
@@ -538,7 +538,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
           ctx.fillText(tx.sourceOrPurpose, colX[1] + 18, curY + 37, colWidths[1] - 32);
 
           ctx.textAlign = 'right';
-          ctx.font = '600 22px "Hind Siliguri", monospace';
+          ctx.font = '600 22px "Noto Sans Bengali", monospace';
           ctx.fillStyle = isIncome ? '#065F46' : '#475569';
           ctx.fillText(
             isIncome ? formatMoneyAmount(tx.amount) : '-',
@@ -555,7 +555,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
 
           ctx.textAlign = 'center';
           ctx.fillStyle = '#334155';
-          ctx.font = '500 20px "Hind Siliguri", sans-serif';
+          ctx.font = '500 20px "Noto Sans Bengali", sans-serif';
           ctx.fillText(tx.remarks || '-', colX[4] + colWidths[4] / 2, curY + 37, colWidths[4] - 18);
         }
 
@@ -576,12 +576,12 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fillRect(tableX, curY, tableW, totalRowH);
 
       ctx.fillStyle = '#0A2F66';
-      ctx.font = '700 24px "Hind Siliguri", sans-serif';
+      ctx.font = '700 24px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('মোট হিসাব', (colX[0] + colX[2]) / 2, curY + 39);
 
       ctx.textAlign = 'right';
-      ctx.font = '700 23px "Hind Siliguri", monospace';
+      ctx.font = '700 23px "Noto Sans Bengali", monospace';
       ctx.fillText(formatMoneyAmount(totalIncome), colX[2] + colWidths[2] - 20, curY + 39);
       ctx.fillText(formatMoneyAmount(totalExpense), colX[3] + colWidths[3] - 20, curY + 39);
 
@@ -596,7 +596,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fillRect(splitX, curY, tableX + tableW - splitX, netRowH);
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 26px "Hind Siliguri", sans-serif';
+      ctx.font = '700 26px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(
         netBalance >= 0 ? 'নিট ব্যালেন্স (উদ্বৃত্ত)' : 'নিট ব্যালেন্স (ঘাটতি)',
@@ -605,7 +605,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       );
 
       ctx.fillStyle = '#0A2F66';
-      ctx.font = '800 28px "Hind Siliguri", monospace';
+      ctx.font = '800 28px "Noto Sans Bengali", monospace';
       ctx.fillText(
         `${netBalance < 0 ? '-' : ''}৳ ${formatMoneyAmount(Math.abs(netBalance))}`,
         (splitX + tableX + tableW) / 2,
@@ -667,12 +667,12 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fill();
 
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 25px "Hind Siliguri", sans-serif';
+      ctx.font = '700 25px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('কথায়:', tableX + 92, wordsY + 39);
 
       ctx.fillStyle = '#0F172A';
-      ctx.font = 'italic 600 24px "Hind Siliguri", sans-serif';
+      ctx.font = 'italic 600 24px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText(inWordsText, tableX + 224, wordsY + 39, tableW - 246);
       ctx.restore();
@@ -694,7 +694,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.fill();
 
       ctx.fillStyle = '#F7D249';
-      ctx.font = '700 22px "Hind Siliguri", sans-serif';
+      ctx.font = '700 22px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('✎  বিবরণ / মন্তব্য:', tableX + 18, noteTagY + 30);
 
@@ -707,7 +707,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
       ctx.stroke();
 
       ctx.fillStyle = '#0F172A';
-      ctx.font = '500 23px "Hind Siliguri", sans-serif';
+      ctx.font = '500 23px "Noto Sans Bengali", sans-serif';
       const noteLines = wrapCanvasText(ctx, noteText || 'আপনার সহযোগিতার জন্য ধন্যবাদ ।', tableW - 48);
       noteLines.slice(0, 2).forEach((ln, idx) => {
         ctx.fillText(ln, tableX + 24, noteBoxY + 38 + idx * 32);
@@ -733,11 +733,11 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#0F172A';
-      ctx.font = '700 22px "Hind Siliguri", sans-serif';
+      ctx.font = '700 22px "Noto Sans Bengali", sans-serif';
       ctx.fillText('প্রস্তুতকারক', 246, sigY + 34);
       ctx.fillText('সভাপতি / সাধারণ সম্পাদক', W - 256, sigY + 34);
 
-      ctx.font = '600 19px "Hind Siliguri", sans-serif';
+      ctx.font = '600 19px "Noto Sans Bengali", sans-serif';
       ctx.fillStyle = '#1E293B';
       ctx.fillText(union.name, 246, sigY + 62, 340);
       ctx.fillText(union.name, W - 256, sigY + 62, 360);
@@ -773,7 +773,7 @@ export const FinanceInvoiceModal: React.FC<FinanceInvoiceModalProps> = ({
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 28px "Hind Siliguri", sans-serif';
+      ctx.font = '700 28px "Noto Sans Bengali", sans-serif';
       ctx.fillText('————   “সুশাসনই আমাদের অঙ্গীকার”   ————', W / 2, H - 30);
       ctx.restore();
 

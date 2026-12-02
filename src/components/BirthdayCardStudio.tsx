@@ -335,7 +335,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
         ctx.fillStyle = '#087A82';
         ctx.fillRect(logoCx - logoR, logoCy - logoR, logoR * 2, logoR * 2);
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 28px "Hind Siliguri", sans-serif';
+        ctx.font = 'bold 28px "Noto Sans Bengali", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText('বাগীশিক', logoCx, logoCy + 10);
       }
@@ -344,7 +344,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       // 2. Top Quote + Ornamental Diamond Divider
       ctx.textAlign = 'center';
       ctx.fillStyle = '#07225A';
-      ctx.font = '700 31px "Hind Siliguri", sans-serif';
+      ctx.font = '700 31px "Noto Sans Bengali", sans-serif';
       ctx.fillText('“ সুস্থতা, সফলতা', 376, 86);
       ctx.fillText('ও দীর্ঘায়ু কামনা করি ”', 376, 126);
 
@@ -370,7 +370,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       // 3. Left Column: Union Name + Designation
       const leftCx = 278;
       ctx.fillStyle = '#07225A';
-      ctx.font = '700 28px "Hind Siliguri", sans-serif';
+      ctx.font = '700 28px "Noto Sans Bengali", sans-serif';
       const afterUnionY = wrapCenteredLines(
         ctx,
         `${union.name} এর`,
@@ -382,7 +382,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       );
 
       ctx.fillStyle = '#081D4A';
-      ctx.font = '700 30px "Hind Siliguri", sans-serif';
+      ctx.font = '700 30px "Noto Sans Bengali", sans-serif';
       const afterDesigY = wrapCenteredLines(
         ctx,
         `সম্মানিত ${card.designation}`,
@@ -401,8 +401,8 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       ctx.fillStyle = '#FFE600';
       ctx.font =
         card.personName.length > 18
-          ? '700 34px "Hind Siliguri", sans-serif'
-          : '700 44px "Hind Siliguri", sans-serif';
+          ? '700 34px "Noto Sans Bengali", sans-serif'
+          : '700 44px "Noto Sans Bengali", sans-serif';
       ctx.save();
       ctx.shadowColor = 'rgba(0, 18, 56, 0.55)';
       ctx.shadowBlur = 6;
@@ -412,14 +412,14 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
 
       // 5. "এর" + Gift Box + Huge "শুভ জন্মদিন"
       ctx.fillStyle = '#081D4A';
-      ctx.font = '700 28px "Hind Siliguri", sans-serif';
+      ctx.font = '700 28px "Noto Sans Bengali", sans-serif';
       ctx.fillText('এর', leftCx + 12, bannerY + 112);
 
       drawCanvasGiftBox(ctx, 32, bannerY + 132, 92);
 
       // "শুভ"
       ctx.save();
-      ctx.font = '700 94px "Hind Siliguri", sans-serif';
+      ctx.font = '700 94px "Noto Sans Bengali", sans-serif';
       ctx.textAlign = 'center';
       ctx.lineJoin = 'round';
       ctx.lineWidth = 10;
@@ -436,7 +436,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       ctx.stroke();
 
       // "জন্মদিন"
-      ctx.font = '700 84px "Hind Siliguri", sans-serif';
+      ctx.font = '700 84px "Noto Sans Bengali", sans-serif';
       ctx.lineWidth = 12;
       ctx.strokeStyle = '#FFFFFF';
       ctx.strokeText('জন্মদিন', 310, bannerY + 292);
@@ -455,11 +455,11 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
 
       // 6. "এ জানাই" + "শুভেচ্ছা ও অভিনন্দন।"
       ctx.fillStyle = '#081D4A';
-      ctx.font = '700 28px "Hind Siliguri", sans-serif';
+      ctx.font = '700 28px "Noto Sans Bengali", sans-serif';
       ctx.fillText('এ জানাই', 286, bannerY + 362);
 
       ctx.fillStyle = '#D91A1A';
-      ctx.font = '700 34px "Hind Siliguri", sans-serif';
+      ctx.font = '700 34px "Noto Sans Bengali", sans-serif';
       ctx.fillText('শুভেচ্ছা ও অভিনন্দন।', 286, bannerY + 408);
 
       // Red flourish swoosh under অভিনন্দন
@@ -517,7 +517,7 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
         ctx.fillStyle = fallbackGrad;
         ctx.fillRect(frameX, frameY, frameW, frameH);
         ctx.fillStyle = '#0B4EA2';
-        ctx.font = 'bold 120px "Hind Siliguri", sans-serif';
+        ctx.font = 'bold 120px "Noto Sans Bengali", sans-serif';
         ctx.fillText(card.personName.slice(0, 1) || '★', frameX + frameW / 2, frameY + frameH / 2 + 40);
       }
       ctx.restore();
@@ -564,8 +564,8 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       ctx.fillStyle = '#092256';
       ctx.font =
         card.greetingText.length > 105
-          ? '700 24px "Hind Siliguri", sans-serif'
-          : '700 28px "Hind Siliguri", sans-serif';
+          ? '700 24px "Noto Sans Bengali", sans-serif'
+          : '700 28px "Noto Sans Bengali", sans-serif';
       const afterGreetY = wrapCenteredLines(
         ctx,
         card.greetingText,
@@ -654,12 +654,12 @@ export const BirthdayCardStudio: React.FC<BirthdayCardStudioProps> = ({
       ctx.stroke();
 
       ctx.fillStyle = '#091E48';
-      ctx.font = '700 28px "Hind Siliguri", sans-serif';
+      ctx.font = '700 28px "Noto Sans Bengali", sans-serif';
       ctx.fillText('শুভেচ্ছান্তে:-', width / 2, pillY + 37);
 
       // White Footer Union Name
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 40px "Hind Siliguri", sans-serif';
+      ctx.font = '700 40px "Noto Sans Bengali", sans-serif';
       ctx.fillText(union.name, width / 2, 1048, 690);
       ctx.restore();
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Ban,
   BarChart3,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import type {
   AppUser,
   GalleryItem,
@@ -961,33 +963,56 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('inspector')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+            className={`relative px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               viewMode === 'inspector'
-                ? 'bg-[#6D4AFF] text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>বিস্তারিত ও এডিট</span>
+            {viewMode === 'inspector' && (
+              <motion.span
+                layoutId="inspector-view-mode-pill"
+                transition={NAV_SPRING}
+                className="absolute inset-0 rounded-lg bg-[#6D4AFF] shadow-xs"
+              />
+            )}
+            <Edit3 className="relative z-10 w-3.5 h-3.5" />
+            <span className="relative z-10">বিস্তারিত ও এডিট</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('all_graphs')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+            className={`relative px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               viewMode === 'all_graphs'
-                ? 'bg-[#6D4AFF] text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
+                ? 'text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <span>সব ১৩টি ইউনিয়ন গ্রাফ ({toBengaliDigits(unions.length)})</span>
+            {viewMode === 'all_graphs' && (
+              <motion.span
+                layoutId="inspector-view-mode-pill"
+                transition={NAV_SPRING}
+                className="absolute inset-0 rounded-lg bg-[#6D4AFF] shadow-xs"
+              />
+            )}
+            <LayoutGrid className="relative z-10 w-3.5 h-3.5" />
+            <span className="relative z-10">সব ১৩টি ইউনিয়ন গ্রাফ ({toBengaliDigits(unions.length)})</span>
           </button>
         </div>
       </div>
 
+      <AnimatePresence mode="wait">
       {/* MODE A: ALL 13 UNIONS INDIVIDUAL GRAPH GRID */}
       {viewMode === 'all_graphs' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <motion.div
+          key="inspector-all-graphs"
+          variants={VIEW_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={VIEW_TRANSITION}
+          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+        >
           {unions.map((u) => {
             const r = rankingByUnion.get(u.id);
             const bars = [
@@ -1099,10 +1124,18 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
               </div>
             );
           })}
-        </div>
+        </motion.div>
       ) : (
         /* MODE B: MASTER-DETAIL UNION INSPECTOR & FULL EDITOR */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <motion.div
+          key="inspector-detail"
+          variants={VIEW_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={VIEW_TRANSITION}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-5"
+        >
           {/* Left Column: 13 Unions with Individual Mini Bar Graphs */}
           <div className="lg:col-span-4 space-y-2">
             {unions.map((u) => {
@@ -1384,24 +1417,41 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                     { k: 'users', l: `অ্যাকাউন্ট (${unionDetail.unionUsers.length})`, icon: Users },
                   ].map((tab) => {
                     const Icon = tab.icon;
+                    const isTabActive = activeTab === tab.k;
                     return (
                       <button
                         key={tab.k}
                         type="button"
                         onClick={() => setActiveTab(tab.k as AdminUnionTab)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
-                          activeTab === tab.k
-                            ? 'bg-[#6D4AFF] text-white shadow-xs'
+                        className={`relative px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          isTabActive
+                            ? 'text-white'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700'
                         }`}
                       >
-                        <Icon className="w-3.5 h-3.5" />
-                        <span>{tab.l}</span>
+                        {isTabActive && (
+                          <motion.span
+                            layoutId="admin-union-inner-tab-pill"
+                            transition={NAV_SPRING}
+                            className="absolute inset-0 rounded-xl bg-[#6D4AFF] shadow-xs"
+                          />
+                        )}
+                        <Icon className="relative z-10 w-3.5 h-3.5" />
+                        <span className="relative z-10">{tab.l}</span>
                       </button>
                     );
                   })}
                 </div>
 
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={activeTab}
+                    variants={VIEW_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    transition={VIEW_TRANSITION}
+                  >
                 {/* =========================================================
                     TAB 1: UNION INFO & CONTACTS (VIEW + EDIT)
                    ========================================================= */}
@@ -3233,11 +3283,14 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                     )}
                   </div>
                 )}
+                  </motion.div>
+                </AnimatePresence>
               </>
             )}
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {unionDetail && (
         <FinanceInvoiceModal

@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import {
   type AppUser,
   HOME_FEATURE_ICONS,
@@ -146,13 +147,13 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     fetchDashboard();
   }, [user.unionId]);
 
-  // 2-second auto image slider
+  // 3.5-second auto image slider
   useEffect(() => {
     const count = data?.sliderImages?.length || 0;
     if (count <= 1) return;
     const timer = setInterval(() => {
       setSlideIdx((prev) => (prev + 1) % count);
-    }, 2000);
+    }, 3500);
     return () => clearInterval(timer);
   }, [data?.sliderImages?.length]);
 
@@ -580,10 +581,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'home' && (
             <motion.div
               key="tab-home"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2 }}
+              variants={VIEW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={VIEW_TRANSITION}
               className="space-y-6"
             >
               {/* Global 2-Second Auto-Advancing Thumbnail Image Slider */}
@@ -628,51 +630,43 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Three Feature Buttons: Image Gallery, Monthly Fee, Bi-monthly Schedule */}
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+              {/* Three Side-by-Side Logo Action Buttons (Logo + Name below only) */}
+              <div className="grid grid-cols-3 gap-2 sm:gap-4 py-1">
                 {[
                   {
                     key: 'gallery' as const,
                     title: 'ইমেজ গ্যালারি',
                     icon: HOME_FEATURE_ICONS.gallery,
-                    count: `${data.gallery.length}টি ছবি`,
                   },
                   {
                     key: 'fees' as const,
                     title: 'মাসিক ফি',
                     icon: HOME_FEATURE_ICONS.monthlyFee,
-                    count: `${monthlyFees.length}টি রেকর্ড`,
                   },
                   {
                     key: 'meetings' as const,
                     title: 'দ্বিমাসিক সভা সিডিউল',
                     icon: HOME_FEATURE_ICONS.schedule,
-                    count: `${meetings.length}টি সিডিউল`,
                   },
                 ].map((btn) => (
                   <motion.button
                     key={btn.key}
                     type="button"
                     whileHover={{ y: -2 }}
-                    whileTap={{ scale: 0.97 }}
+                    whileTap={{ scale: 0.94 }}
                     onClick={() => setHomeFeatureModal(btn.key)}
-                    className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#15B8C1] text-white border border-white/25 p-3 sm:p-4 flex flex-col items-center text-center gap-2 shadow-[0_10px_24px_rgba(8,122,130,0.22)] hover:brightness-105 transition-all cursor-pointer"
+                    className="group flex flex-col items-center justify-start gap-2 py-1 px-1 text-center cursor-pointer focus:outline-none"
                   >
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl p-1 bg-white/95 shadow-md shrink-0">
+                    <span className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl p-1 bg-white dark:bg-[#132227] border border-teal-200/80 dark:border-teal-800/70 shadow-[0_8px_20px_rgba(8,122,130,0.15)] group-hover:shadow-[0_12px_24px_rgba(14,154,163,0.26)] group-hover:border-[#13B4BC] transition-all flex items-center justify-center shrink-0">
                       <SafeImage
                         src={btn.icon}
                         alt={btn.title}
                         className="w-full h-full rounded-xl object-cover"
                       />
-                    </div>
-                    <div>
-                      <p className="text-xs sm:text-sm font-bold text-white leading-tight drop-shadow-xs">
-                        {btn.title}
-                      </p>
-                      <p className="text-[11px] text-cyan-100/95 font-medium mt-0.5 tabular-nums">
-                        {btn.count}
-                      </p>
-                    </div>
+                    </span>
+                    <span className="text-[11px] sm:text-xs font-bold text-[#085E65] dark:text-teal-100 leading-tight group-hover:text-[#0E9AA3] dark:group-hover:text-teal-300 transition-colors">
+                      {btn.title}
+                    </span>
                   </motion.button>
                 ))}
               </div>
@@ -802,10 +796,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'members' && (
             <motion.div
               key="tab-members"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2 }}
+              variants={VIEW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={VIEW_TRANSITION}
               className="space-y-5"
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -964,14 +959,24 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'schools' && (
             <motion.div
               key="tab-schools"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2 }}
+              variants={VIEW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={VIEW_TRANSITION}
               className="space-y-5"
             >
+              <AnimatePresence mode="wait">
               {!selectedSchool ? (
-                <>
+                <motion.div
+                  key="school-list-view"
+                  variants={VIEW_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  transition={VIEW_TRANSITION}
+                  className="space-y-5"
+                >
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div>
                       <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -1105,10 +1110,18 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                       })}
                     </div>
                   )}
-                </>
+                </motion.div>
               ) : (
                 /* STUDENT INFORMATION PAGE FOR SELECTED SCHOOL */
-                <div className="space-y-5">
+                <motion.div
+                  key={`school-detail-${selectedSchool.id}`}
+                  variants={VIEW_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  transition={VIEW_TRANSITION}
+                  className="space-y-5"
+                >
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div className="flex items-center gap-3">
                       <button
@@ -1256,8 +1269,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                       </div>
                     );
                   })()}
-                </div>
+                </motion.div>
               )}
+              </AnimatePresence>
             </motion.div>
           )}
 
@@ -1267,10 +1281,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'events' && (
             <motion.div
               key="tab-events"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2 }}
+              variants={VIEW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={VIEW_TRANSITION}
               className="space-y-5"
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1670,10 +1685,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
             return (
               <motion.div
                 key="tab-finance"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.2 }}
+                variants={VIEW_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                transition={VIEW_TRANSITION}
                 className="space-y-6"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2421,10 +2437,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'admin' && canEdit && (
             <motion.div
               key="tab-admin"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2 }}
+              variants={VIEW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={VIEW_TRANSITION}
               className="space-y-5"
             >
               <div>
@@ -2543,23 +2560,26 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                 onClick={() => {
                   setActiveTab(item.id);
                   if (item.id !== 'schools') setSelectedSchool(null);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 className="relative min-h-[48px] flex flex-col items-center justify-center rounded-xl py-1 px-1 cursor-pointer select-none"
               >
                 {isActive && (
                   <motion.span
                     layoutId="bottom-nav-pill"
-                    transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-                    className="absolute inset-0 rounded-xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] shadow-sm"
+                    transition={NAV_SPRING}
+                    className="absolute inset-0 rounded-xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] shadow-md shadow-teal-900/20"
                   />
                 )}
-                <span
+                <motion.span
+                  animate={{ scale: isActive ? 1.08 : 1, y: isActive ? -0.5 : 0 }}
+                  transition={NAV_SPRING}
                   className={`relative z-10 transition-colors ${
                     isActive ? 'text-white' : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {item.icon}
-                </span>
+                </motion.span>
                 <span
                   className={`relative z-10 text-[10px] sm:text-[11px] font-semibold mt-0.5 truncate max-w-full transition-colors ${
                     isActive ? 'text-white' : 'text-slate-600 dark:text-slate-400'

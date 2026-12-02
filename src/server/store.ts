@@ -752,13 +752,15 @@ class BagishikStore {
       const session = sessionId ? sessionMap.get(sessionId) : undefined;
       const studentId = String(r.student_id || '');
       const student = studentMap.get(studentId);
-      const rawStatus = String(r.attendance_status || r.status || 'present').toLowerCase();
+      const rawStatus = String(r.attendance_status || r.status || 'present')
+        .trim()
+        .toLowerCase();
       const status: AttendanceStatus =
-        rawStatus === 'absent'
+        rawStatus === 'absent' || rawStatus === 'a' || rawStatus === 'অনুপস্থিত' || rawStatus === 'অ'
           ? 'absent'
-          : rawStatus === 'late'
+          : rawStatus === 'late' || rawStatus === 'l' || rawStatus === 'বিলম্ব' || rawStatus === 'বি'
           ? 'late'
-          : rawStatus === 'leave'
+          : rawStatus === 'leave' || rawStatus === 'lv' || rawStatus === 'ছুটি' || rawStatus === 'ছু'
           ? 'leave'
           : 'present';
       const teacherId = r.teacher_id

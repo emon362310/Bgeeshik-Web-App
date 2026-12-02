@@ -20,7 +20,9 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import type {
   AdminAttendanceTeacherEntry,
   AttendanceStatus,
@@ -68,29 +70,29 @@ const STATUS_META: Record<
   }
 > = {
   present: {
-    short: 'উ',
-    label: 'উপস্থিত',
+    short: 'P',
+    label: 'Present',
     cellClass: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
     canvasFill: '#DCFCE7',
     canvasText: '#166534',
   },
   absent: {
-    short: 'অ',
-    label: 'অনুপস্থিত',
+    short: 'A',
+    label: 'Absent',
     cellClass: 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300',
     canvasFill: '#FEE2E2',
     canvasText: '#991B1B',
   },
   late: {
-    short: 'বি',
-    label: 'বিলম্ব',
+    short: 'L',
+    label: 'Late',
     cellClass: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
     canvasFill: '#FEF3C7',
     canvasText: '#92400E',
   },
   leave: {
-    short: 'ছু',
-    label: 'ছুটি',
+    short: 'LV',
+    label: 'Leave',
     cellClass: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300',
     canvasFill: '#E0F2FE',
     canvasText: '#075985',
@@ -449,11 +451,11 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       'স্কুল',
       'ইউনিয়ন',
       ...dayNumbers.map((d) => `${monthKey}-${String(d).padStart(2, '0')}`),
-      'মোট উপস্থিত',
-      'মোট অনুপস্থিত',
-      'বিলম্ব',
-      'ছুটি',
-      'উপস্থিতির হার (%)',
+      'Present',
+      'Absent',
+      'Late',
+      'Leave',
+      'Attendance Rate (%)',
     ];
     const rows = studentRows.map((r) => [
       r.serial,
@@ -464,7 +466,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       r.unionName,
       ...dayNumbers.map((d) => {
         const rec = r.dayCells[d];
-        return rec ? STATUS_META[rec.status].short : '-';
+        return rec ? STATUS_META[rec.status].label : '-';
       }),
       r.present,
       r.absent,
@@ -537,12 +539,12 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
     // Header Title & Organization Subtitle
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 38px "Hind Siliguri", sans-serif';
+    ctx.font = '700 38px "Noto Sans Bengali", sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)', 64, 86);
 
     ctx.fillStyle = '#E2E8F0';
-    ctx.font = '600 24px "Hind Siliguri", sans-serif';
+    ctx.font = '600 24px "Noto Sans Bengali", sans-serif';
     const selectedUnionLabel = attUnionFilter
       ? unionNameMap.get(attUnionFilter) || 'নির্বাচিত ইউনিয়ন'
       : 'সকল ১৩টি ইউনিয়ন';
@@ -556,7 +558,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     );
 
     ctx.fillStyle = '#FCD34D';
-    ctx.font = '500 18px "Hind Siliguri", sans-serif';
+    ctx.font = '500 18px "Noto Sans Bengali", sans-serif';
     ctx.fillText(
       `তৈরির তারিখ: ${new Date().toLocaleDateString('bn-BD')}  ·  মোট শিক্ষার্থী: ${attStats.studentCount} জন  ·  গড় উপস্থিতি: ${attStats.avgRate}%`,
       64,
@@ -574,41 +576,41 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FDE68A';
-    ctx.font = '600 17px "Hind Siliguri", sans-serif';
+    ctx.font = '600 17px "Noto Sans Bengali", sans-serif';
     ctx.fillText('মাস ও বছর', canvasW - 237, 86);
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 32px "Hind Siliguri", sans-serif';
+    ctx.font = '700 32px "Noto Sans Bengali", sans-serif';
     ctx.fillText(formatBengaliMonthTitle(monthKey), canvasW - 237, 134);
 
     // Legend Row before Table
     const legendY = 236;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#334155';
-    ctx.font = '600 18px "Hind Siliguri", sans-serif';
+    ctx.font = '600 18px "Noto Sans Bengali", sans-serif';
     ctx.fillText('সংকেত নির্দেশিকা:', 56, legendY);
 
     const legends: Array<{ code: string; label: string; bg: string; fg: string }> = [
-      { code: 'উ', label: 'উপস্থিত', bg: '#DCFCE7', fg: '#166534' },
-      { code: 'অ', label: 'অনুপস্থিত', bg: '#FEE2E2', fg: '#991B1B' },
-      { code: 'বি', label: 'বিলম্ব', bg: '#FEF3C7', fg: '#92400E' },
-      { code: 'ছু', label: 'ছুটি', bg: '#E0F2FE', fg: '#075985' },
+      { code: 'P', label: 'Present', bg: '#DCFCE7', fg: '#166534' },
+      { code: 'A', label: 'Absent', bg: '#FEE2E2', fg: '#991B1B' },
+      { code: 'L', label: 'Late', bg: '#FEF3C7', fg: '#92400E' },
+      { code: 'LV', label: 'Leave', bg: '#E0F2FE', fg: '#075985' },
     ];
     let lx = 215;
     for (const lg of legends) {
       ctx.fillStyle = lg.bg;
       ctx.beginPath();
-      ctx.roundRect(lx, legendY - 22, 32, 30, 6);
+      ctx.roundRect(lx, legendY - 22, 34, 30, 6);
       ctx.fill();
       ctx.fillStyle = lg.fg;
       ctx.textAlign = 'center';
-      ctx.font = '700 16px "Hind Siliguri", sans-serif';
-      ctx.fillText(lg.code, lx + 16, legendY - 1);
+      ctx.font = '700 15px "Noto Sans Bengali", sans-serif';
+      ctx.fillText(lg.code, lx + 17, legendY - 1);
 
       ctx.textAlign = 'left';
       ctx.fillStyle = '#1E293B';
-      ctx.font = '500 17px "Hind Siliguri", sans-serif';
-      ctx.fillText(lg.label, lx + 40, legendY - 1);
-      lx += 160;
+      ctx.font = '600 16px "Noto Sans Bengali", sans-serif';
+      ctx.fillText(lg.label, lx + 42, legendY - 1);
+      lx += 155;
     }
 
     // Table Geometry
@@ -616,9 +618,9 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     const tableY = headerBlockH;
     const tableW = canvasW - 96;
     const colSerialW = 54;
-    const colNameW = 290;
-    const colSchoolW = 220;
-    const colTotalsW = 240; // Present(60) + Absent(60) + Late(55) + Rate(65)
+    const colNameW = 285;
+    const colSchoolW = 215;
+    const colTotalsW = 260; // Present(68) + Absent(68) + Late(54) + Rate(70)
     const daysAreaW = tableW - colSerialW - colNameW - colSchoolW - colTotalsW;
     const dayColW = daysAreaW / daysInMonth;
 
@@ -627,7 +629,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     ctx.fillRect(tableX, tableY, tableW, tableHeaderH);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '700 17px "Hind Siliguri", sans-serif';
+    ctx.font = '700 17px "Noto Sans Bengali", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('ক্রম', tableX + colSerialW / 2, tableY + 33);
 
@@ -638,7 +640,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     // Day Headers (1..31)
     let dx = tableX + colSerialW + colNameW + colSchoolW;
     ctx.textAlign = 'center';
-    ctx.font = '700 15px "Hind Siliguri", sans-serif';
+    ctx.font = '700 15px "Noto Sans Bengali", sans-serif';
     for (const d of dayNumbers) {
       ctx.fillStyle = '#E2E8F0';
       ctx.fillText(String(d).padStart(2, '0'), dx + dayColW / 2, tableY + 33);
@@ -647,14 +649,15 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
     // Summary Column Headers
     const sumStartX = dx;
+    ctx.font = '700 14px "Noto Sans Bengali", sans-serif';
     ctx.fillStyle = '#86EFAC';
-    ctx.fillText('উপ.', sumStartX + 30, tableY + 33);
+    ctx.fillText('Present', sumStartX + 34, tableY + 33);
     ctx.fillStyle = '#FCA5A5';
-    ctx.fillText('অনু.', sumStartX + 90, tableY + 33);
+    ctx.fillText('Absent', sumStartX + 102, tableY + 33);
     ctx.fillStyle = '#FDE68A';
-    ctx.fillText('বি.', sumStartX + 147, tableY + 33);
+    ctx.fillText('Late', sumStartX + 163, tableY + 33);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('হার %', sumStartX + 207, tableY + 33);
+    ctx.fillText('Rate %', sumStartX + 225, tableY + 33);
 
     // Table Rows
     if (rowsToRender.length === 0) {
@@ -662,7 +665,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       ctx.fillRect(tableX, tableY + tableHeaderH, tableW, tableBodyH);
       ctx.fillStyle = '#64748B';
       ctx.textAlign = 'center';
-      ctx.font = '600 22px "Hind Siliguri", sans-serif';
+      ctx.font = '600 22px "Noto Sans Bengali", sans-serif';
       ctx.fillText(
         'নির্বাচিত ফিল্টারে কোনো শিক্ষার্থী বা উপস্থিতির তথ্য পাওয়া যায়নি',
         canvasW / 2,
@@ -685,13 +688,13 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
         // Serial
         ctx.fillStyle = '#475569';
         ctx.textAlign = 'center';
-        ctx.font = '700 16px "Hind Siliguri", sans-serif';
+        ctx.font = '700 16px "Noto Sans Bengali", sans-serif';
         ctx.fillText(String(row.serial), tableX + colSerialW / 2, ry + 29);
 
         // Name + Class
         ctx.textAlign = 'left';
         ctx.fillStyle = '#0F172A';
-        ctx.font = '700 16px "Hind Siliguri", sans-serif';
+        ctx.font = '700 16px "Noto Sans Bengali", sans-serif';
         ctx.fillText(
           `${row.student.name} (${row.student.className})`,
           tableX + colSerialW + 12,
@@ -701,7 +704,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
         // School
         ctx.fillStyle = '#334155';
-        ctx.font = '500 15px "Hind Siliguri", sans-serif';
+        ctx.font = '500 15px "Noto Sans Bengali", sans-serif';
         ctx.fillText(
           row.schoolName,
           tableX + colSerialW + colNameW + 12,
@@ -729,12 +732,12 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
             ctx.fillStyle = meta.canvasText;
             ctx.textAlign = 'center';
-            ctx.font = '700 15px "Hind Siliguri", sans-serif';
+            ctx.font = '700 15px "Noto Sans Bengali", sans-serif';
             ctx.fillText(meta.short, cx + dayColW / 2, ry + 29);
           } else {
             ctx.fillStyle = '#CBD5E1';
             ctx.textAlign = 'center';
-            ctx.font = '500 15px "Hind Siliguri", sans-serif';
+            ctx.font = '500 15px "Noto Sans Bengali", sans-serif';
             ctx.fillText('·', cx + dayColW / 2, ry + 28);
           }
           cx += dayColW;
@@ -748,15 +751,15 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
         ctx.stroke();
 
         ctx.textAlign = 'center';
-        ctx.font = '700 16px "Hind Siliguri", sans-serif';
+        ctx.font = '700 16px "Noto Sans Bengali", sans-serif';
         ctx.fillStyle = '#15803D';
-        ctx.fillText(String(row.present), sumStartX + 30, ry + 29);
+        ctx.fillText(String(row.present), sumStartX + 34, ry + 29);
         ctx.fillStyle = '#B91C1C';
-        ctx.fillText(String(row.absent), sumStartX + 90, ry + 29);
+        ctx.fillText(String(row.absent), sumStartX + 102, ry + 29);
         ctx.fillStyle = '#B45309';
-        ctx.fillText(String(row.late), sumStartX + 147, ry + 29);
+        ctx.fillText(String(row.late), sumStartX + 163, ry + 29);
         ctx.fillStyle = '#1E293B';
-        ctx.fillText(`${row.ratePct}%`, sumStartX + 207, ry + 29);
+        ctx.fillText(`${row.ratePct}%`, sumStartX + 225, ry + 29);
       });
     }
 
@@ -780,7 +783,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
     ctx.fillStyle = '#0F172A';
     ctx.textAlign = 'center';
-    ctx.font = '700 20px "Hind Siliguri", sans-serif';
+    ctx.font = '700 20px "Noto Sans Bengali", sans-serif';
     ctx.fillText('গীতা শিক্ষকের স্বাক্ষর', 250, sigY + 32);
     ctx.fillText('ইউনিয়ন এডমিন / সভাপতি', canvasW / 2, sigY + 32);
     ctx.fillText('মেইন এডমিন / কেন্দ্রীয় অনুমোদন', canvasW - 250, sigY + 32);
@@ -878,20 +881,30 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                   { id: 'rejected', label: `বাতিল (${teacherCounts.rejected})` },
                   { id: 'all', label: `সকল (${teacherCounts.all})` },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    statusFilter === tab.id
-                      ? 'bg-white dark:bg-[#151828] text-[#6D4AFF] dark:text-violet-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              ).map((tab) => {
+                const isActive = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`relative px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'text-[#6D4AFF] dark:text-violet-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="teacher-status-filter-pill"
+                        transition={NAV_SPRING}
+                        className="absolute inset-0 rounded-lg bg-white dark:bg-[#151828] shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 flex-1 sm:max-w-md justify-end">
@@ -1422,26 +1435,40 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
               <button
                 type="button"
                 onClick={() => setAttViewMode('matrix')}
-                className={`flex-1 h-full rounded-lg text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                className={`relative flex-1 h-full rounded-lg text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                   attViewMode === 'matrix'
-                    ? 'bg-white dark:bg-[#151828] text-[#6D4AFF] shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'text-[#6D4AFF] dark:text-violet-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <CalendarCheck className="w-3.5 h-3.5" />
-                <span>কলাম শিট</span>
+                {attViewMode === 'matrix' && (
+                  <motion.span
+                    layoutId="attendance-view-mode-pill"
+                    transition={NAV_SPRING}
+                    className="absolute inset-0 rounded-lg bg-white dark:bg-[#151828] shadow-xs"
+                  />
+                )}
+                <CalendarCheck className="relative z-10 w-3.5 h-3.5" />
+                <span className="relative z-10">কলাম শিট</span>
               </button>
               <button
                 type="button"
                 onClick={() => setAttViewMode('logs')}
-                className={`flex-1 h-full rounded-lg text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                className={`relative flex-1 h-full rounded-lg text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                   attViewMode === 'logs'
-                    ? 'bg-white dark:bg-[#151828] text-[#6D4AFF] shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'text-[#6D4AFF] dark:text-violet-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>দৈনিক লগ</span>
+                {attViewMode === 'logs' && (
+                  <motion.span
+                    layoutId="attendance-view-mode-pill"
+                    transition={NAV_SPRING}
+                    className="absolute inset-0 rounded-lg bg-white dark:bg-[#151828] shadow-xs"
+                  />
+                )}
+                <ClipboardList className="relative z-10 w-3.5 h-3.5" />
+                <span className="relative z-10">দৈনিক লগ</span>
               </button>
             </div>
           </div>
@@ -1465,21 +1492,46 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       </div>
 
       {/* Attendance Data Display */}
+      <AnimatePresence mode="wait">
       {attLoading ? (
-        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 flex justify-center">
+        <motion.div
+          key="att-loading"
+          variants={VIEW_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={VIEW_TRANSITION}
+          className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 flex justify-center"
+        >
           <div className="w-7 h-7 rounded-full border-4 border-[#6D4AFF] border-t-transparent animate-spin" />
-        </div>
+        </motion.div>
       ) : attViewMode === 'matrix' ? (
         studentRows.length === 0 ? (
-          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 text-center space-y-2">
+          <motion.div
+            key="att-matrix-empty"
+            variants={VIEW_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={VIEW_TRANSITION}
+            className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 text-center space-y-2"
+          >
             <CalendarCheck className="w-8 h-8 text-slate-400 mx-auto" />
             <p className="text-sm font-semibold">নির্বাচিত ফিল্টারে কোনো শিক্ষার্থী পাওয়া যায়নি।</p>
             <p className="text-xs text-slate-500">
               সকল ইউনিয়নের স্কুল ও শিক্ষার্থীর তালিকা থেকে উপস্থিতির কলাম শিট এখানে স্বয়ংক্রিয়ভাবে প্রদর্শিত হবে।
             </p>
-          </div>
+          </motion.div>
         ) : (
-          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-xs">
+          <motion.div
+            key="att-matrix-table"
+            variants={VIEW_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={VIEW_TRANSITION}
+            className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-xs"
+          >
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
@@ -1501,13 +1553,15 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                         {String(d).padStart(2, '0')}
                       </th>
                     ))}
-                    <th className="py-3 px-2.5 text-center font-mono tabular-nums text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800">
-                      উপ.
+                    <th className="py-3 px-2.5 text-center font-sans text-[11px] font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                      Present
                     </th>
-                    <th className="py-3 px-2.5 text-center font-mono tabular-nums text-rose-600 dark:text-rose-400">
-                      অনু.
+                    <th className="py-3 px-2.5 text-center font-sans text-[11px] font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                      Absent
                     </th>
-                    <th className="py-3 px-3 text-center font-mono tabular-nums">হার %</th>
+                    <th className="py-3 px-3 text-center font-sans text-[11px] font-bold whitespace-nowrap">
+                      Rate %
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -1549,7 +1603,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                                   ? `${meta?.label}${rec.teacherName ? ` (${rec.teacherName})` : ''} — পরিবর্তন করতে ক্লিক করুন`
                                   : 'হাজিরা দিতে ক্লিক করুন'
                               }
-                              className={`w-6 h-6 rounded-md font-bold text-[11px] inline-flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                              className={`w-6 h-6 rounded-md font-bold text-[10px] font-mono inline-flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
                                 meta
                                   ? meta.cellClass
                                   : 'text-slate-300 dark:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1574,15 +1628,31 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                 </tbody>
               </table>
             </div>
-          </div>
+          </motion.div>
         )
       ) : filteredLogRecords.length === 0 ? (
-        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 text-center space-y-2">
+        <motion.div
+          key="att-logs-empty"
+          variants={VIEW_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={VIEW_TRANSITION}
+          className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 text-center space-y-2"
+        >
           <ClipboardList className="w-8 h-8 text-slate-400 mx-auto" />
           <p className="text-sm font-semibold">এই মাসে কোনো উপস্থিতি রেকর্ড পাওয়া যায়নি।</p>
-        </div>
+        </motion.div>
       ) : (
-        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-xs">
+        <motion.div
+          key="att-logs-table"
+          variants={VIEW_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={VIEW_TRANSITION}
+          className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-xs"
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -1641,8 +1711,9 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
               </tbody>
             </table>
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Shared Attendance App Integration Summary Card */}
       <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs space-y-2">

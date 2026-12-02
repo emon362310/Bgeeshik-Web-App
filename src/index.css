@@ -1,15 +1,43 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Noto Sans Bengali', monospace;
+}
+
 @layer base {
   :root {
-    --font-sans: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, sans-serif;
-    --font-mono: 'JetBrains Mono', monospace;
+    --font-sans: 'Noto Sans Bengali', 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Noto Sans Bengali', monospace;
   }
 
-  body {
+  html {
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+  }
+
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease,
+      border-color 180ms ease,
+      color 180ms ease,
+      box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.975);
   }
 
   .tabular-nums {

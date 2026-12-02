@@ -17,6 +17,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { NAV_SPRING, SHEET_TRANSITION } from '../lib/motionPresets.ts';
 import type { AppUser, GlobalSettings, PasswordResetRequest } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
 
@@ -250,8 +251,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     sizeClass="w-24 h-24 sm:w-28 sm:h-28"
                   />
                 </motion.div>
-                <p className="text-xs font-semibold tracking-wide text-cyan-50/90">
-                  অফিশিয়াল ইউনিয়ন ওয়েব অ্যাপ
+                <p className="text-xs sm:text-sm font-semibold tracking-wide text-cyan-50/95">
+                  বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)
                 </p>
               </motion.div>
             )}
@@ -310,12 +311,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -16 }}
-                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                transition={SHEET_TRANSITION}
                 className="text-center space-y-5"
               >
-                <p className="text-lg font-bold tracking-wide text-[#0E9AA3] dark:text-teal-400">
-                  বাগীশিক
-                </p>
+                <div className="flex justify-center">
+                  <img
+                    src="/bagishik-wordmark.png"
+                    alt="বাগীশিক"
+                    className="h-14 sm:h-16 w-auto max-w-[230px] sm:max-w-[260px] object-contain dark:bg-white/95 dark:px-4 dark:py-2 dark:rounded-2xl"
+                  />
+                </div>
 
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-snug [text-wrap:balance]">
                   বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক) এর অফিসিয়াল পেইজে আপনাকে স্বাগতম
@@ -358,7 +363,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -18 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                transition={SHEET_TRANSITION}
               >
                 <div className="text-center mb-5">
                   <h3 className="text-2xl font-bold text-slate-900 dark:text-white">
@@ -381,26 +386,40 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => setRegisterMode('union')}
-                    className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`relative min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                       registerMode === 'union'
-                        ? 'bg-white dark:bg-[#121D22] text-[#0B838B] dark:text-teal-300 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400'
+                        ? 'text-[#0B838B] dark:text-teal-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <Building2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">ইউনিয়ন রেজিস্ট্রার</span>
+                    {registerMode === 'union' && (
+                      <motion.span
+                        layoutId="auth-register-mode-pill"
+                        transition={NAV_SPRING}
+                        className="absolute inset-0 rounded-xl bg-white dark:bg-[#121D22] shadow-sm"
+                      />
+                    )}
+                    <Building2 className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                    <span className="relative z-10 truncate">ইউনিয়ন রেজিস্ট্রার</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setRegisterMode('user')}
-                    className={`min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`relative min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                       registerMode === 'user'
-                        ? 'bg-white dark:bg-[#121D22] text-[#0B838B] dark:text-teal-300 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400'
+                        ? 'text-[#0B838B] dark:text-teal-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">ইউজার রেজিস্ট্রার</span>
+                    {registerMode === 'user' && (
+                      <motion.span
+                        layoutId="auth-register-mode-pill"
+                        transition={NAV_SPRING}
+                        className="absolute inset-0 rounded-xl bg-white dark:bg-[#121D22] shadow-sm"
+                      />
+                    )}
+                    <UserPlus className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                    <span className="relative z-10 truncate">ইউজার রেজিস্ট্রার</span>
                   </button>
                 </div>
 
@@ -576,7 +595,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -18 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                transition={SHEET_TRANSITION}
               >
                 <div className="text-center mb-5">
                   <h3 className="text-2xl font-bold text-slate-900 dark:text-white">লগইন</h3>
@@ -597,26 +616,40 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => setLoginMode('union')}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`relative min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                       loginMode === 'union'
-                        ? 'bg-white dark:bg-[#121D22] text-[#0B838B] dark:text-teal-300 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400'
+                        ? 'text-[#0B838B] dark:text-teal-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <Building2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>ইউনিয়ন লগইন</span>
+                    {loginMode === 'union' && (
+                      <motion.span
+                        layoutId="auth-login-mode-pill"
+                        transition={NAV_SPRING}
+                        className="absolute inset-0 rounded-xl bg-white dark:bg-[#121D22] shadow-sm"
+                      />
+                    )}
+                    <Building2 className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                    <span className="relative z-10">ইউনিয়ন লগইন</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setLoginMode('user')}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`relative min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                       loginMode === 'user'
-                        ? 'bg-white dark:bg-[#121D22] text-[#0B838B] dark:text-teal-300 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400'
+                        ? 'text-[#0B838B] dark:text-teal-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <User className="w-3.5 h-3.5 shrink-0" />
-                    <span>ইউজার লগইন</span>
+                    {loginMode === 'user' && (
+                      <motion.span
+                        layoutId="auth-login-mode-pill"
+                        transition={NAV_SPRING}
+                        className="absolute inset-0 rounded-xl bg-white dark:bg-[#121D22] shadow-sm"
+                      />
+                    )}
+                    <User className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                    <span className="relative z-10">ইউজার লগইন</span>
                   </button>
                 </div>
 
@@ -708,7 +741,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -18 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                transition={SHEET_TRANSITION}
                 className="space-y-5"
               >
                 <div className="text-center">
