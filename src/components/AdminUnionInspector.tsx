@@ -27,21 +27,23 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
-import type {
-  AppUser,
-  GalleryItem,
-  MeetingSchedule,
-  MonthlyFeeItem,
-  PolicyStep,
-  SchoolStudent,
-  UnionDashboardPayload,
-  UnionEvent,
-  UnionInfo,
-  UnionMember,
-  UnionRankingEntry,
-  UnionSchool,
-  UnionTransaction,
-  UserRole,
+import {
+  type AppUser,
+  COMMITTEE_DESIGNATION_ORDER,
+  type GalleryItem,
+  type MeetingSchedule,
+  type MonthlyFeeItem,
+  type PolicyStep,
+  type SchoolStudent,
+  sortCommitteeMembers,
+  type UnionDashboardPayload,
+  type UnionEvent,
+  type UnionInfo,
+  type UnionMember,
+  type UnionRankingEntry,
+  type UnionSchool,
+  type UnionTransaction,
+  type UserRole,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
 import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx';
@@ -155,6 +157,11 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
 
   const selectedRanking = rankingByUnion.get(selectedUnionId);
 
+  const sortedMembers = useMemo(
+    () => sortCommitteeMembers(unionDetail?.members || []),
+    [unionDetail?.members]
+  );
+
   const reloadBoth = async (targetId = selectedUnionId) => {
     await Promise.all([onRefreshUnion(targetId), onRefreshOverview()]);
   };
@@ -204,6 +211,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
   // 2. MEMBERS CRUD STATE
   // =========================================================================
   const [showAddMember, setShowAddMember] = useState(false);
+  const [newMemberCustomDes, setNewMemberCustomDes] = useState(false);
   const [newMember, setNewMember] = useState({
     name: '',
     designation: '',
@@ -212,6 +220,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
     photoUrl: '',
   });
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editMemberCustomDes, setEditMemberCustomDes] = useState(false);
   const [editMemberForm, setEditMemberForm] = useState({
     name: '',
     designation: '',
@@ -229,6 +238,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
         body: JSON.stringify(newMember),
       });
       setNewMember({ name: '', designation: '', bloodGroup: 'O+', phone: '', photoUrl: '' });
+      setNewMemberCustomDes(false);
       setShowAddMember(false);
       onToast('success', 'নতুন সদস্য যুক্ত হয়েছে!');
       await reloadBoth();
@@ -1674,15 +1684,42 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                           className={inputCls}
                           required
                         />
-                        <input
-                          placeholder="পদবী *"
-                          value={newMember.designation}
-                          onChange={(e) =>
-                            setNewMember({ ...newMember, designation: e.target.value })
-                          }
-                          className={inputCls}
-                          required
-                        />
+                        <div className="space-y-1.5">
+                          <select
+                            value={newMemberCustomDes ? '__custom__' : newMember.designation}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom__') {
+                                setNewMemberCustomDes(true);
+                                setNewMember({ ...newMember, designation: '' });
+                              } else {
+                                setNewMemberCustomDes(false);
+                                setNewMember({ ...newMember, designation: val });
+                              }
+                            }}
+                            className={inputCls}
+                            required={!newMemberCustomDes}
+                          >
+                            <option value="">পদবী নির্বাচন করুন *</option>
+                            {COMMITTEE_DESIGNATION_ORDER.map((title, idx) => (
+                              <option key={title} value={title}>
+                                {toBengaliDigits(idx + 1)}. {title}
+                              </option>
+                            ))}
+                            <option value="__custom__">+ অন্যান্য পদবী (নিজে লিখুন)</option>
+                          </select>
+                          {newMemberCustomDes && (
+                            <input
+                              placeholder="অন্যান্য পদবী লিখুন *"
+                              value={newMember.designation}
+                              onChange={(e) =>
+                                setNewMember({ ...newMember, designation: e.target.value })
+                              }
+                              className={inputCls}
+                              required
+                            />
+                          )}
+                        </div>
                         <input
                           placeholder="মোবাইল নাম্বার *"
                           value={newMember.phone}
@@ -1739,10 +1776,10 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                     )}
 
                     <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
-                      {unionDetail.members.length === 0 ? (
+                      {sortedMembers.length === 0 ? (
                         <p className="text-xs text-slate-500 py-4 text-center">কোনো সদস্য নেই।</p>
                       ) : (
-                        unionDetail.members.map((m: UnionMember) => (
+                        sortedMembers.map((m: UnionMember) => (
                           <div
                             key={m.id}
                             className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2"
@@ -1757,17 +1794,45 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                   className={inputCls}
                                   placeholder="নাম"
                                 />
-                                <input
-                                  value={editMemberForm.designation}
-                                  onChange={(e) =>
-                                    setEditMemberForm({
-                                      ...editMemberForm,
-                                      designation: e.target.value,
-                                    })
-                                  }
-                                  className={inputCls}
-                                  placeholder="পদবী"
-                                />
+                                <div className="space-y-1.5">
+                                  <select
+                                    value={
+                                      editMemberCustomDes ? '__custom__' : editMemberForm.designation
+                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === '__custom__') {
+                                        setEditMemberCustomDes(true);
+                                        setEditMemberForm({ ...editMemberForm, designation: '' });
+                                      } else {
+                                        setEditMemberCustomDes(false);
+                                        setEditMemberForm({ ...editMemberForm, designation: val });
+                                      }
+                                    }}
+                                    className={inputCls}
+                                  >
+                                    <option value="">পদবী নির্বাচন করুন</option>
+                                    {COMMITTEE_DESIGNATION_ORDER.map((title, rankIdx) => (
+                                      <option key={title} value={title}>
+                                        {toBengaliDigits(rankIdx + 1)}. {title}
+                                      </option>
+                                    ))}
+                                    <option value="__custom__">+ অন্যান্য পদবী (নিজে লিখুন)</option>
+                                  </select>
+                                  {editMemberCustomDes && (
+                                    <input
+                                      value={editMemberForm.designation}
+                                      onChange={(e) =>
+                                        setEditMemberForm({
+                                          ...editMemberForm,
+                                          designation: e.target.value,
+                                        })
+                                      }
+                                      className={inputCls}
+                                      placeholder="অন্যান্য পদবী"
+                                    />
+                                  )}
+                                </div>
                                 <input
                                   value={editMemberForm.phone}
                                   onChange={(e) =>
@@ -1833,7 +1898,11 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      const isStandard = (
+                                        COMMITTEE_DESIGNATION_ORDER as readonly string[]
+                                      ).includes(m.designation);
                                       setEditingMemberId(m.id);
+                                      setEditMemberCustomDes(!isStandard);
                                       setEditMemberForm({
                                         name: m.name,
                                         designation: m.designation,

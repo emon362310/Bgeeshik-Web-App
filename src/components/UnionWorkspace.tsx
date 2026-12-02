@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDownLeft,
@@ -31,10 +31,13 @@ import { ApiError, apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/
 import { NAV_SPRING } from '../lib/motionPresets.ts';
 import {
   type AppUser,
+  COMMITTEE_DESIGNATION_ORDER,
   DEFAULT_LOGO_URL,
   HOME_FEATURE_ICONS,
+  sortCommitteeMembers,
   UNION_LIST,
   type UnionDashboardPayload,
+  type UnionMember,
   type UnionSchool,
   type UnionTransaction,
 } from '../types/bagishik.ts';
@@ -42,6 +45,7 @@ import { LogoBadge, SafeImage } from './CommonUI.tsx';
 import { type DrawerPageType, DrawerSubpageModal, SideDrawer } from './DrawerViews.tsx';
 import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx';
 import { HomeFeatureModal, type HomeFeatureModalType } from './HomeFeatureModals.tsx';
+import { PWAInstallActionButton } from './PWAInstallBanner.tsx';
 
 type BottomTab = 'home' | 'members' | 'schools' | 'events' | 'finance' | 'admin';
 
@@ -156,9 +160,26 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   const [showMemberForm, setShowMemberForm] = useState(false);
   const [memName, setMemName] = useState('');
   const [memDesignation, setMemDesignation] = useState('');
+  const [memCustomDesignation, setMemCustomDesignation] = useState(false);
   const [memBlood, setMemBlood] = useState('O+');
   const [memPhone, setMemPhone] = useState('');
   const [memPhoto, setMemPhoto] = useState('');
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editMemberForm, setEditMemberForm] = useState<{
+    name: string;
+    designation: string;
+    bloodGroup: string;
+    phone: string;
+    photoUrl: string;
+    customDesignation: boolean;
+  }>({
+    name: '',
+    designation: '',
+    bloodGroup: 'O+',
+    phone: '',
+    photoUrl: '',
+    customDesignation: false,
+  });
 
   // Schools & Students state
   const [selectedSchool, setSelectedSchool] = useState<UnionSchool | null>(null);
@@ -280,6 +301,8 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   const { union, sliderImages, members, schools, students, events, transactions, meetings, monthlyFees, unionUsers } =
     data;
 
+  const sortedMembers = useMemo(() => sortCommitteeMembers(members), [members]);
+
   // Financial aggregations
   const monthlyFeeIncome =
     transactions
@@ -337,13 +360,17 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
 
   const handleCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!memDesignation.trim()) {
+      onToast('error', 'অনুগ্রহ করে সদস্যের পদবী নির্বাচন করুন।');
+      return;
+    }
     setSubmitting(true);
     try {
       await apiFetch('/api/union/members', {
         method: 'POST',
         body: JSON.stringify({
           name: memName,
-          designation: memDesignation,
+          designation: memDesignation.trim(),
           bloodGroup: memBlood,
           phone: memPhone,
           photoUrl: memPhoto,
@@ -351,6 +378,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
       });
       setMemName('');
       setMemDesignation('');
+      setMemCustomDesignation(false);
       setMemPhone('');
       setMemPhoto('');
       setShowMemberForm(false);
@@ -363,9 +391,53 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     }
   };
 
+  const startEditMember = (m: UnionMember) => {
+    const isStandard = (COMMITTEE_DESIGNATION_ORDER as readonly string[]).includes(m.designation);
+    setEditingMemberId(m.id);
+    setEditMemberForm({
+      name: m.name,
+      designation: m.designation,
+      bloodGroup: m.bloodGroup || 'O+',
+      phone: m.phone,
+      photoUrl: m.photoUrl || '',
+      customDesignation: !isStandard,
+    });
+  };
+
+  const handleSaveMemberEdit = async (e: React.FormEvent, id: string) => {
+    e.preventDefault();
+    if (!editMemberForm.name.trim() || !editMemberForm.designation.trim() || !editMemberForm.phone.trim()) {
+      onToast('error', 'সদস্যের নাম, পদবী এবং মোবাইল নাম্বার দিন।');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/union/members/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editMemberForm.name.trim(),
+          designation: editMemberForm.designation.trim(),
+          bloodGroup: editMemberForm.bloodGroup,
+          phone: editMemberForm.phone.trim(),
+          photoUrl: editMemberForm.photoUrl,
+        }),
+      });
+      setEditingMemberId(null);
+      onToast('success', 'সদস্যের তথ্য আপডেট হয়েছে!');
+      await fetchDashboard();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'আপডেট করা যায়নি।');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleDeleteMember = async (id: string) => {
     try {
       await apiFetch(`/api/union/members/${id}`, { method: 'DELETE' });
+      if (editingMemberId === id) {
+        setEditingMemberId(null);
+      }
       onToast('success', 'সদস্য মুছে ফেলা হয়েছে।');
       await fetchDashboard();
     } catch (err: unknown) {
@@ -643,8 +715,10 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
             </h1>
           </div>
 
-          {/* Right: Theme Toggle + 3-Dot Menu */}
+          {/* Right: Install App (when not installed) + Theme Toggle + 3-Dot Menu */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallActionButton variant="header" onToast={onToast} />
+
             <button
               type="button"
               onClick={onToggleTheme}
@@ -930,14 +1004,41 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                       required
                       className="min-h-[44px] px-4 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
                     />
-                    <input
-                      type="text"
-                      value={memDesignation}
-                      onChange={(e) => setMemDesignation(e.target.value)}
-                      placeholder="সদস্যের পদবী"
-                      required
-                      className="min-h-[44px] px-4 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
-                    />
+                    <div className="space-y-2">
+                      <select
+                        value={memCustomDesignation ? '__custom__' : memDesignation}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__custom__') {
+                            setMemCustomDesignation(true);
+                            setMemDesignation('');
+                          } else {
+                            setMemCustomDesignation(false);
+                            setMemDesignation(val);
+                          }
+                        }}
+                        required={!memCustomDesignation}
+                        className="w-full min-h-[44px] px-4 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                      >
+                        <option value="">পদবী নির্বাচন করুন (সিরিয়াল অনুযায়ী)</option>
+                        {COMMITTEE_DESIGNATION_ORDER.map((title, idx) => (
+                          <option key={title} value={title}>
+                            {toBengaliDigits(idx + 1)}. {title}
+                          </option>
+                        ))}
+                        <option value="__custom__">+ অন্যান্য পদবী (নিজে লিখুন)</option>
+                      </select>
+                      {memCustomDesignation && (
+                        <input
+                          type="text"
+                          value={memDesignation}
+                          onChange={(e) => setMemDesignation(e.target.value)}
+                          placeholder="অন্যান্য পদবী লিখুন"
+                          required
+                          className="w-full min-h-[44px] px-4 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                        />
+                      )}
+                    </div>
                     <input
                       type="tel"
                       value={memPhone}
@@ -976,66 +1077,240 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                 </form>
               )}
 
-              {members.length === 0 ? (
+              {sortedMembers.length === 0 ? (
                 <div className="rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 bg-gradient-to-br from-[#CBEBF0] to-[#B5E2E9] dark:from-[#10242B] dark:to-[#15343E] p-10 text-center text-sm font-medium text-[#0B464D] dark:text-teal-200">
                   এখনো কোনো কমিটির সদস্য যুক্ত করা হয়নি।
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {members.map((m) => (
+                  {sortedMembers.map((m) => (
                     <div
                       key={m.id}
-                      className="relative overflow-hidden bg-gradient-to-br from-[#CFEFF3] via-[#BDE5EB] to-[#AADCE4] dark:from-[#10242B] dark:via-[#132B33] dark:to-[#16343E] rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 p-4 pl-5 flex items-center justify-between gap-3.5 shadow-[0_8px_22px_rgba(8,122,130,0.12)] hover:shadow-[0_12px_28px_rgba(8,122,130,0.18)] transition-all"
+                      className={`relative overflow-hidden bg-gradient-to-br from-[#CFEFF3] via-[#BDE5EB] to-[#AADCE4] dark:from-[#10242B] dark:via-[#132B33] dark:to-[#16343E] rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 p-4 pl-5 shadow-[0_8px_22px_rgba(8,122,130,0.12)] hover:shadow-[0_12px_28px_rgba(8,122,130,0.18)] transition-all ${
+                        editingMemberId === m.id ? 'md:col-span-2' : 'flex items-center justify-between gap-3.5'
+                      }`}
                     >
                       <span
                         aria-hidden="true"
                         className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-[#087A82] via-[#0E9AA3] to-[#17BFC8]"
                       />
-                      {/* Left: Photo + Middle Info */}
-                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                        <div className="p-[2.5px] rounded-2xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] shadow-md shadow-teal-600/15 shrink-0">
-                          <SafeImage
-                            src={m.photoUrl}
-                            alt={m.name}
-                            fallbackLabel={m.name.slice(0, 2)}
-                            className="w-16 h-16 sm:w-20 sm:h-20 rounded-[14px] object-cover bg-white dark:bg-[#121D22]"
-                          />
-                        </div>
-                        <div className="min-w-0 space-y-1">
-                          <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {m.name}
-                          </h3>
-                          <p className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-500/12 dark:bg-teal-400/15 text-xs font-bold text-[#087A82] dark:text-teal-300 truncate max-w-full">
-                            {m.designation}
-                          </p>
-                          <div>
-                            <a
-                              href={`tel:${m.phone}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/90 dark:bg-[#19262C] border border-teal-100 dark:border-slate-700/80 text-xs font-mono font-semibold tabular-nums text-[#0A7D86] dark:text-teal-300 hover:bg-teal-50 transition-colors"
+                      {editingMemberId === m.id ? (
+                        <form onSubmit={(e) => handleSaveMemberEdit(e, m.id)} className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-[#087A82] dark:text-teal-300">
+                              সদস্যের তথ্য এডিট করুন
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setEditingMemberId(null)}
+                              className="text-xs text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Phone className="w-3 h-3" />
-                              <span>{m.phone}</span>
-                            </a>
+                              <X className="w-3.5 h-3.5" />
+                              <span>বাতিল</span>
+                            </button>
                           </div>
-                        </div>
-                      </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <input
+                              type="text"
+                              value={editMemberForm.name}
+                              onChange={(e) =>
+                                setEditMemberForm((prev) => ({ ...prev, name: e.target.value }))
+                              }
+                              placeholder="সদস্যের নাম"
+                              required
+                              className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm"
+                            />
+                            <div className="space-y-2">
+                              <select
+                                value={
+                                  editMemberForm.customDesignation
+                                    ? '__custom__'
+                                    : editMemberForm.designation
+                                }
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (val === '__custom__') {
+                                    setEditMemberForm((prev) => ({
+                                      ...prev,
+                                      customDesignation: true,
+                                      designation: '',
+                                    }));
+                                  } else {
+                                    setEditMemberForm((prev) => ({
+                                      ...prev,
+                                      customDesignation: false,
+                                      designation: val,
+                                    }));
+                                  }
+                                }}
+                                required={!editMemberForm.customDesignation}
+                                className="w-full min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm"
+                              >
+                                <option value="">পদবী নির্বাচন করুন</option>
+                                {COMMITTEE_DESIGNATION_ORDER.map((title, rankIdx) => (
+                                  <option key={title} value={title}>
+                                    {toBengaliDigits(rankIdx + 1)}. {title}
+                                  </option>
+                                ))}
+                                <option value="__custom__">+ অন্যান্য পদবী (নিজে লিখুন)</option>
+                              </select>
+                              {editMemberForm.customDesignation && (
+                                <input
+                                  type="text"
+                                  value={editMemberForm.designation}
+                                  onChange={(e) =>
+                                    setEditMemberForm((prev) => ({
+                                      ...prev,
+                                      designation: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="অন্যান্য পদবী লিখুন"
+                                  required
+                                  className="w-full min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm"
+                                />
+                              )}
+                            </div>
+                            <input
+                              type="tel"
+                              value={editMemberForm.phone}
+                              onChange={(e) =>
+                                setEditMemberForm((prev) => ({ ...prev, phone: e.target.value }))
+                              }
+                              placeholder="মোবাইল নাম্বার"
+                              required
+                              className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-mono"
+                            />
+                            <select
+                              value={editMemberForm.bloodGroup}
+                              onChange={(e) =>
+                                setEditMemberForm((prev) => ({
+                                  ...prev,
+                                  bloodGroup: e.target.value,
+                                }))
+                              }
+                              className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-semibold"
+                            >
+                              {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
+                                <option key={bg} value={bg}>
+                                  রক্তের গ্রুপ: {bg}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex items-center justify-between gap-3 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <label className="min-h-[40px] px-3.5 py-1.5 rounded-2xl border border-dashed border-teal-400 dark:border-slate-700 bg-[#F4FAFA] dark:bg-[#19262C] flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                                <Upload className="w-3.5 h-3.5 text-[#0E9AA3]" />
+                                <span>{editMemberForm.photoUrl ? 'ছবি পরিবর্তন' : 'ছবি আপলোড'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    try {
+                                      const url = await readFileAsResizedDataUrl(file, 500, 0.82);
+                                      setEditMemberForm((prev) => ({ ...prev, photoUrl: url }));
+                                    } catch (err: unknown) {
+                                      onToast(
+                                        'error',
+                                        err instanceof Error ? err.message : 'ছবি নেওয়া যায়নি।'
+                                      );
+                                    }
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              {editMemberForm.photoUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditMemberForm((prev) => ({ ...prev, photoUrl: '' }))
+                                  }
+                                  className="min-h-[40px] px-3 rounded-2xl border border-rose-200 bg-white/80 text-xs font-semibold text-rose-600 cursor-pointer"
+                                >
+                                  ছবি সরান
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMemberId(null)}
+                                className="min-h-[40px] px-4 rounded-full border border-teal-200 dark:border-slate-700 bg-white/80 dark:bg-[#19262C] text-xs font-semibold cursor-pointer"
+                              >
+                                বাতিল
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={submitting}
+                                className="min-h-[40px] px-5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                {submitting ? 'আপডেট হচ্ছে...' : 'তথ্য আপডেট করুন'}
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          {/* Left: Photo + Middle Info */}
+                          <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                            <div className="p-[2.5px] rounded-2xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] shadow-md shadow-teal-600/15 shrink-0">
+                              <SafeImage
+                                src={m.photoUrl}
+                                alt={m.name}
+                                fallbackLabel={m.name.slice(0, 2)}
+                                className="w-16 h-16 sm:w-20 sm:h-20 rounded-[14px] object-cover bg-white dark:bg-[#121D22]"
+                              />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {m.name}
+                              </h3>
+                              <p className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-500/12 dark:bg-teal-400/15 text-xs font-bold text-[#087A82] dark:text-teal-300 truncate max-w-full">
+                                {m.designation}
+                              </p>
+                              <div>
+                                <a
+                                  href={`tel:${m.phone}`}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/90 dark:bg-[#19262C] border border-teal-100 dark:border-slate-700/80 text-xs font-mono font-semibold tabular-nums text-[#0A7D86] dark:text-teal-300 hover:bg-teal-50 transition-colors"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  <span>{m.phone}</span>
+                                </a>
+                              </div>
+                            </div>
+                          </div>
 
-                      {/* Far Right: Blood Group + Admin Delete */}
-                      <div className="flex flex-col items-end gap-2.5 shrink-0">
-                        <div className="px-3 py-1.5 rounded-xl bg-gradient-to-br from-rose-500 to-red-600 text-white font-bold text-sm font-mono shadow-sm shadow-rose-500/25">
-                          {m.bloodGroup}
-                        </div>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteMember(m.id)}
-                            className="min-h-[34px] min-w-[34px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 flex items-center justify-center cursor-pointer"
-                            aria-label="সদস্য ডিলিট করুন"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
+                          {/* Far Right: Blood Group + Admin Edit & Delete */}
+                          <div className="flex flex-col items-end gap-2 shrink-0">
+                            <div className="px-3 py-1.5 rounded-xl bg-gradient-to-br from-rose-500 to-red-600 text-white font-bold text-sm font-mono shadow-sm shadow-rose-500/25">
+                              {m.bloodGroup}
+                            </div>
+                            {canEdit && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditMember(m)}
+                                  className="min-h-[34px] min-w-[34px] rounded-xl bg-white/85 dark:bg-[#19262C] border border-teal-200/80 dark:border-slate-700 text-[#087A82] dark:text-teal-300 hover:bg-teal-50 flex items-center justify-center cursor-pointer"
+                                  aria-label="সদস্য এডিট করুন"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteMember(m.id)}
+                                  className="min-h-[34px] min-w-[34px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 flex items-center justify-center cursor-pointer"
+                                  aria-label="সদস্য ডিলিট করুন"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                 </div>

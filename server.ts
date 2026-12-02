@@ -831,6 +831,55 @@ export function createApiApp(): Express {
     res.status(201).json({ member: item });
   });
 
+  app.patch('/api/union/members/:id', requireUnionManager, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const state = store.getState();
+    const item = state.members.find(
+      (m) => m.id === req.params.id && m.unionId === user.unionId
+    );
+    if (!item) {
+      res.status(404).json({ error: 'সদস্য পাওয়া যায়নি।' });
+      return;
+    }
+    if (req.body?.name !== undefined) {
+      const nextName = String(req.body.name).trim();
+      if (!nextName) {
+        res.status(400).json({ error: 'সদস্যের নাম লিখুন।' });
+        return;
+      }
+      item.name = nextName;
+    }
+    if (req.body?.designation !== undefined) {
+      const nextDesignation = String(req.body.designation).trim();
+      if (!nextDesignation) {
+        res.status(400).json({ error: 'সদস্যের পদবী লিখুন।' });
+        return;
+      }
+      item.designation = nextDesignation;
+    }
+    if (req.body?.bloodGroup !== undefined) {
+      item.bloodGroup = String(req.body.bloodGroup).trim() || item.bloodGroup;
+    }
+    if (req.body?.phone !== undefined) {
+      const nextPhone = normalizePhone(req.body.phone);
+      if (!nextPhone) {
+        res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+        return;
+      }
+      item.phone = nextPhone;
+    }
+    if (req.body?.photoUrl !== undefined) {
+      const pUrl = String(req.body.photoUrl).trim();
+      if (pUrl && !isSafeImageSource(pUrl)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      item.photoUrl = pUrl;
+    }
+    store.persist();
+    res.json({ member: item });
+  });
+
   app.delete('/api/union/members/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const state = store.getState();

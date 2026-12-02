@@ -20,6 +20,7 @@ import { apiFetch, copyTextToClipboard, formatWhatsAppHref, readFileAsResizedDat
 import { NAV_SPRING, SHEET_TRANSITION } from '../lib/motionPresets.ts';
 import type { AppUser, GlobalSettings, PasswordResetRequest } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
+import { PWAInstallActionButton } from './PWAInstallBanner.tsx';
 
 type AuthStep = 'welcome' | 'register' | 'login' | 'forgot';
 
@@ -355,7 +356,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                 )}
 
-                <div className="pt-2">
+                <div className="pt-2 space-y-2.5">
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.02, y: -1 }}
@@ -371,6 +372,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       <ArrowRight className="w-5 h-5" />
                     </motion.span>
                   </motion.button>
+
+                  <PWAInstallActionButton variant="welcome" onToast={onToast} />
                 </div>
               </motion.div>
             )}

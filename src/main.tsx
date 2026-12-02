@@ -16,6 +16,11 @@ if (typeof window !== 'undefined') {
 
 registerSW({
   immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    if (registration) {
+      void registration.update();
+    }
+  },
   onRegisterError() {
     // Ignore SW registration issues on restricted browsers
   },

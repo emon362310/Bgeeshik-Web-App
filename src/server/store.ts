@@ -17,6 +17,7 @@ import {
   type PolicyStep,
   type SchoolStudent,
   type SliderImage,
+  sortCommitteeMembers,
   type StudentAttendanceRecord,
   type SupabaseStorageMetrics,
   type TeacherApprovalStatus,
@@ -2579,9 +2580,9 @@ class BagishikStore {
       meetings: this.state.meetings
         .filter((m) => m.unionId === unionId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-      members: this.state.members
-        .filter((m) => m.unionId === unionId)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      members: sortCommitteeMembers(
+        this.state.members.filter((m) => m.unionId === unionId)
+      ),
       schools: this.state.schools
         .filter((s) => s.unionId === unionId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),

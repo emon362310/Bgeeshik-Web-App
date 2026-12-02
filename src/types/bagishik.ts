@@ -437,3 +437,104 @@ export const UNION_BIRTHDAY_THEMES: Record<string, UnionThemeStyle> = {
     cardFrameStyle: 'royal-conch',
   },
 };
+
+export const COMMITTEE_DESIGNATION_ORDER = [
+  'সভাপতি',
+  'সহ-সভাপতি',
+  'সাধারণ সম্পাদক',
+  'সহ-সাধারণ সম্পাদক',
+  'সাংগঠনিক সম্পাদক',
+  'সহ-সাংগঠনিক সম্পাদক',
+  'অর্থ সম্পাদক',
+  'সহ-অর্থ সম্পাদক',
+  'শিক্ষা ও সমাজ কল্যাণ সম্পাদক',
+  'সংস্কৃতিক সম্পাদক',
+  'প্রচার ও প্রকাশনা সম্পাদক',
+  'মহিলা বিষয়ক সম্পাদক',
+  'তথ্য ও প্রযুক্তি বিষয়ক সম্পাদক',
+  'ত্রাণ ও পুনর্বাসন বিষয়ক সম্পাদক',
+  'গীতা বিদ্যাপিঠ পরিচালনা বিষয়ক সম্পাদক',
+  'নির্বাহী সদস্য',
+  'সদস্য',
+] as const;
+
+export function normalizeCommitteeDesignation(raw: string): string {
+  return String(raw || '')
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[-–—_.,:।()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/সাংস্কৃতিক/g, 'সংস্কৃতিক')
+    .replace(/বিদ্যাপীঠ/g, 'বিদ্যাপিঠ')
+    .replace(/ত্রান/g, 'ত্রাণ')
+    .replace(/কল্যান/g, 'কল্যাণ');
+}
+
+const DESIGNATION_EXACT_RANK = new Map<string, number>();
+COMMITTEE_DESIGNATION_ORDER.forEach((title, idx) => {
+  DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation(title), idx);
+});
+// Common shortened / alternate forms
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ-সাধারণ'), 3);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ সাধারণ'), 3);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ-সাংগঠনিক'), 5);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ সাংগঠনিক'), 5);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ-অর্থ'), 7);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সহ অর্থ'), 7);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('গীতা বিদ্যাপিঠ সম্পাদক'), 14);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('গীতা বিদ্যাপিঠ পরিচালনা সম্পাদক'), 14);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('কার্যনির্বাহী সদস্য'), 15);
+DESIGNATION_EXACT_RANK.set(normalizeCommitteeDesignation('সাধারণ সদস্য'), 16);
+
+// Ordered from most specific to least specific so "সহ-সভাপতি" never matches "সভাপতি"
+const DESIGNATION_SUBSTRING_RULES: Array<[string, number]> = [
+  ['সহ সভাপতি', 1],
+  ['সভাপতি', 0],
+  ['সহ সাধারণ', 3],
+  ['সাধারণ সম্পাদক', 2],
+  ['সহ সাংগঠনিক', 5],
+  ['সাংগঠনিক সম্পাদক', 4],
+  ['সহ অর্থ', 7],
+  ['অর্থ সম্পাদক', 6],
+  ['শিক্ষা ও সমাজ কল্যাণ', 8],
+  ['সংস্কৃতিক', 9],
+  ['প্রচার ও প্রকাশনা', 10],
+  ['মহিলা', 11],
+  ['তথ্য ও প্রযুক্তি', 12],
+  ['ত্রাণ ও পুনর্বাসন', 13],
+  ['গীতা বিদ্যাপিঠ', 14],
+  ['নির্বাহী সদস্য', 15],
+  ['সদস্য', 16],
+];
+
+export function getCommitteeDesignationRank(designation: string): number {
+  const norm = normalizeCommitteeDesignation(designation);
+  if (!norm) return 999;
+
+  const exact = DESIGNATION_EXACT_RANK.get(norm);
+  if (exact !== undefined) return exact;
+
+  for (const [needle, rank] of DESIGNATION_SUBSTRING_RULES) {
+    if (norm.includes(normalizeCommitteeDesignation(needle))) {
+      return rank;
+    }
+  }
+  return 999;
+}
+
+export function sortCommitteeMembers<
+  T extends { designation: string; createdAt?: string; id?: string }
+>(members: readonly T[]): T[] {
+  return [...members].sort((a, b) => {
+    const rankDiff =
+      getCommitteeDesignationRank(a.designation) - getCommitteeDesignationRank(b.designation);
+    if (rankDiff !== 0) return rankDiff;
+
+    const timeDiff = String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    if (timeDiff !== 0) return timeDiff;
+
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+

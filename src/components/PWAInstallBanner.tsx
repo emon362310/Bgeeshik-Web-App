@@ -30,9 +30,9 @@ const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({ open, isIOS
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
-                  src="/pwa-192x192.png"
+                  src="/bageeshik-icon-192.png"
                   alt="বাগীশিক"
-                  className="w-11 h-11 rounded-2xl shadow-sm shrink-0"
+                  className="w-11 h-11 rounded-2xl shadow-sm shrink-0 bg-white border border-teal-100 dark:border-slate-700 object-contain"
                 />
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -93,7 +93,7 @@ const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({ open, isIOS
                     ২
                   </span>
                   <span>
-                    <strong>Install app</strong> অথবা <strong>Add to Home screen</strong> অপশনে ক্লিক করলেই অ্যাপটি আপনার ডিভাইসে ইনস্টল হয়ে যাবে।
+                    <strong>Install app</strong> অথবা <strong>Add to Home screen</strong> অপশনে ক্লিক করলেই বাগীশিকের নতুন লোগোসহ অ্যাপটি ইনস্টল হয়ে যাবে।
                   </span>
                 </li>
               </ol>
@@ -111,6 +111,71 @@ const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({ open, isIOS
       )}
     </AnimatePresence>,
     document.body
+  );
+};
+
+export const PWAInstallActionButton: React.FC<{
+  variant: 'welcome' | 'header';
+  onToast: (type: 'success' | 'error', text: string) => void;
+}> = ({ variant, onToast }) => {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
+  const [installing, setInstalling] = useState(false);
+
+  if (isInstalled) {
+    return null;
+  }
+
+  const handleClick = async () => {
+    if (isInstallable) {
+      setInstalling(true);
+      const result = await install();
+      setInstalling(false);
+      if (result === 'accepted') {
+        onToast('success', 'বাগীশিক অ্যাপ সফলভাবে ডিভাইসে ইনস্টল হয়েছে!');
+      } else if (result === 'unavailable') {
+        setShowGuide(true);
+      }
+      return;
+    }
+    setShowGuide(true);
+  };
+
+  return (
+    <>
+      {variant === 'welcome' ? (
+        <button
+          type="button"
+          onClick={handleClick}
+          disabled={installing}
+          className="w-full min-h-[48px] px-5 py-2.5 rounded-full border border-[#13B4BC]/45 bg-[#EDF9FA] dark:bg-[#13262C] hover:bg-[#DFF4F6] dark:hover:bg-[#19323A] text-[#087A82] dark:text-teal-300 font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-65"
+        >
+          <img
+            src="/bageeshik-icon-192.png"
+            alt="বাগীশিক"
+            className="w-5 h-5 rounded-md object-contain bg-white shrink-0"
+          />
+          <Download className="w-4 h-4 shrink-0" />
+          <span>{installing ? 'ইনস্টল হচ্ছে...' : 'অ্যাপ ইনস্টল করুন (বাগীশিক)'}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={handleClick}
+          disabled={installing}
+          className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-full border border-white/30 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-65"
+          aria-label="অ্যাপ ইনস্টল করুন"
+          title="বাগীশিক অ্যাপ ইনস্টল করুন"
+        >
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xs:inline sm:inline">
+            {installing ? 'ইনস্টল হচ্ছে...' : 'অ্যাপ ইনস্টল'}
+          </span>
+        </button>
+      )}
+
+      <PWAInstallGuideModal open={showGuide} isIOS={isIOS} onClose={() => setShowGuide(false)} />
+    </>
   );
 };
 
@@ -151,15 +216,20 @@ export const PWAInstallDrawerCard: React.FC<{
         disabled={installing}
         className="w-full min-h-[58px] p-3.5 rounded-2xl border border-[#13B4BC]/40 dark:border-teal-800/70 bg-gradient-to-r from-[#EBF9FA] to-[#F4FAFA] dark:from-[#122930] dark:to-[#162329] hover:from-[#DFF4F6] hover:to-[#EBF9FA] dark:hover:bg-slate-800 transition-colors flex items-center gap-3.5 text-left cursor-pointer disabled:opacity-70"
       >
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0C8C96] to-[#17BFC8] text-white flex items-center justify-center shrink-0 shadow-xs">
-          <Download className="w-5 h-5" />
+        <div className="w-10 h-10 rounded-xl bg-white border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0 shadow-xs overflow-hidden p-0.5">
+          <img
+            src="/bageeshik-icon-192.png"
+            alt="বাগীশিক"
+            className="w-full h-full object-contain rounded-lg"
+          />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-bold text-[#087A82] dark:text-teal-300">
-            {installing ? 'ইনস্টল হচ্ছে...' : 'Download App'}
+          <p className="text-sm font-bold text-[#087A82] dark:text-teal-300 flex items-center gap-1.5">
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>{installing ? 'ইনস্টল হচ্ছে...' : 'অ্যাপ ইনস্টল করুন'}</span>
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
-            ডিভাইসে সরাসরি অ্যাপ ইনস্টল করুন
+            বাগীশিক মূল লোগোসহ সরাসরি ইনস্টল করুন
           </p>
         </div>
       </motion.button>
