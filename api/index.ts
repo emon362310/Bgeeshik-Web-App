@@ -34,6 +34,8 @@ export default async function handler(req: Request, res: Response): Promise<void
       pathOnly === '/api/main-admin/supabase-status' ||
       pathOnly === '/api/main-admin/attendance/teachers' ||
       pathOnly === '/api/main-admin/attendance/records' ||
+      pathOnly === '/api/main-admin/directors' ||
+      /^\/api\/main-admin\/directors\/[^/]+$/.test(pathOnly) ||
       (req.method === 'DELETE' && /^\/api\/main-admin\/users\/[^/]+$/.test(pathOnly)) ||
       (req.method === 'DELETE' && /^\/api\/main-admin\/unions\/[^/]+\/users\/[^/]+$/.test(pathOnly)) ||
       (req.method === 'POST' && /^\/api\/main-admin\/unions\/[^/]+\/reset$/.test(pathOnly)) ||

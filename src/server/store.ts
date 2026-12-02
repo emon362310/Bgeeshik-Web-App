@@ -317,10 +317,9 @@ class BagishikStore {
           },
           unions: parsed.unions && parsed.unions.length === 13 ? parsed.unions : initial.unions,
           sliderImages: parsed.sliderImages && parsed.sliderImages.length > 0 ? parsed.sliderImages : initial.sliderImages,
-          committeeDirectors:
-            parsed.committeeDirectors && parsed.committeeDirectors.length > 0
-              ? parsed.committeeDirectors
-              : initial.committeeDirectors,
+          committeeDirectors: Array.isArray(parsed.committeeDirectors)
+            ? parsed.committeeDirectors
+            : initial.committeeDirectors,
           attendanceTeachers: Array.isArray(parsed.attendanceTeachers) ? parsed.attendanceTeachers : [],
           attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
         };
@@ -537,8 +536,8 @@ class BagishikStore {
         }));
       }
 
-      if ((directorsRes.data || []).length > 0) {
-        this.state.committeeDirectors = (directorsRes.data || []).map((d: Record<string, unknown>) => ({
+      if (!directorsRes.error && Array.isArray(directorsRes.data)) {
+        this.state.committeeDirectors = directorsRes.data.map((d: Record<string, unknown>) => ({
           id: String(d.id),
           name: String(d.name || ''),
           role: String(d.role || ''),
@@ -914,8 +913,8 @@ class BagishikStore {
                 }))
               : this.state.sliderImages,
           committeeDirectors:
-            (directorsRes.data || []).length > 0
-              ? (directorsRes.data || []).map((d: Record<string, unknown>) => ({
+            !directorsRes.error && Array.isArray(directorsRes.data)
+              ? directorsRes.data.map((d: Record<string, unknown>) => ({
                   id: String(d.id),
                   name: String(d.name || ''),
                   role: String(d.role || ''),
@@ -1088,8 +1087,50 @@ class BagishikStore {
         this.saveState();
         this.lastSyncAt = new Date().toISOString();
         this.lastSyncError = null;
-      } else if (localHasUserData || this.state.mainAdminPasscodeHash) {
-        await this.syncToSupabase();
+      } else {
+        if (remoteUnions.length === 13) {
+          const gsRow = settingsRes.data as Record<string, unknown> | null;
+          const base = createInitialState();
+          if (gsRow) {
+            this.state.globalSettings = {
+              appName: String(gsRow.app_name || base.globalSettings.appName),
+              appLogoUrl: String(gsRow.app_logo_url || base.globalSettings.appLogoUrl),
+              adminWhatsapp: String(gsRow.admin_whatsapp || base.globalSettings.adminWhatsapp),
+              developer: {
+                name: String(gsRow.developer_name || base.globalSettings.developer.name),
+                role: String(gsRow.developer_role || base.globalSettings.developer.role),
+                photoUrl: String(gsRow.developer_photo_url || base.globalSettings.developer.photoUrl),
+                facebook: String(gsRow.developer_facebook || base.globalSettings.developer.facebook),
+                whatsapp: String(gsRow.developer_whatsapp || base.globalSettings.developer.whatsapp),
+                telegram: String(gsRow.developer_telegram || base.globalSettings.developer.telegram),
+                linkedin: String(gsRow.developer_linkedin || base.globalSettings.developer.linkedin),
+                twitter: String(gsRow.developer_twitter || base.globalSettings.developer.twitter),
+                portfolio: String(gsRow.developer_portfolio || base.globalSettings.developer.portfolio),
+              },
+            };
+          }
+          if (!slidersRes.error && Array.isArray(slidersRes.data)) {
+            this.state.sliderImages = slidersRes.data.map((sl: Record<string, unknown>) => ({
+              id: String(sl.id),
+              imageUrl: String(sl.image_url || ''),
+              caption: String(sl.caption || ''),
+              createdAt: String(sl.created_at || new Date().toISOString()),
+            }));
+          }
+          if (!directorsRes.error && Array.isArray(directorsRes.data)) {
+            this.state.committeeDirectors = directorsRes.data.map((d: Record<string, unknown>) => ({
+              id: String(d.id),
+              name: String(d.name || ''),
+              role: String(d.role || ''),
+              photoUrl: String(d.photo_url || ''),
+              whatsapp: String(d.whatsapp || ''),
+            }));
+          }
+          this.saveLocalOnly();
+        }
+        if (localHasUserData || this.state.mainAdminPasscodeHash) {
+          await this.syncToSupabase();
+        }
       }
     } catch (err: unknown) {
       this.lastSyncError = err instanceof Error ? err.message : 'Supabase প্রাথমিক লোড ব্যর্থ';
@@ -1716,6 +1757,44 @@ class BagishikStore {
     if (!this.supabase) return { ok: true };
     const { error } = await this.supabase.from(table).delete().eq('id', id);
     if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async ensureDirectorsReady(): Promise<void> {
+    if (!this.supabase) return;
+    const { data, error } = await this.supabase
+      .from('committee_directors')
+      .select('*')
+      .order('sort_order', { ascending: true });
+    if (!error && Array.isArray(data)) {
+      this.state.committeeDirectors = data.map((d: Record<string, unknown>) => ({
+        id: String(d.id),
+        name: String(d.name || ''),
+        role: String(d.role || ''),
+        photoUrl: String(d.photo_url || ''),
+        whatsapp: String(d.whatsapp || ''),
+      }));
+    }
+  }
+
+  public async upsertDirectorInSupabase(
+    director: CommitteeDirector,
+    sortOrder = 1
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('committee_directors').upsert({
+      id: director.id,
+      name: director.name,
+      role: director.role,
+      photo_url: director.photoUrl || '',
+      whatsapp: director.whatsapp || '',
+      sort_order: sortOrder,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
     return { ok: true };
   }
 
@@ -2741,7 +2820,7 @@ class BagishikStore {
         }));
       }
 
-      if (!directorsRes.error && Array.isArray(directorsRes.data) && directorsRes.data.length > 0) {
+      if (!directorsRes.error && Array.isArray(directorsRes.data)) {
         this.state.committeeDirectors = directorsRes.data.map((d: Record<string, unknown>) => ({
           id: String(d.id),
           name: String(d.name || ''),

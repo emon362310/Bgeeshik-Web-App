@@ -2328,39 +2328,105 @@ export function createApiApp(): Express {
   });
 
   // Committee Directors CRUD
-  app.post('/api/main-admin/directors', requireMainAdminAuth, (req, res) => {
+  app.post('/api/main-admin/directors', requireMainAdminAuth, async (req, res) => {
     const { name, role, photoUrl, whatsapp } = req.body || {};
-    if (!String(name || '').trim() || !String(role || '').trim()) {
+    const cleanName = String(name || '').trim();
+    const cleanRole = String(role || '').trim();
+    const cleanPhoto = String(photoUrl || '').trim();
+    if (!cleanName || !cleanRole) {
       res.status(400).json({ error: 'নাম ও পদবী লিখুন।' });
       return;
     }
-    if (photoUrl && !isSafeImageSource(String(photoUrl))) {
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
       res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
       return;
     }
+    await store.flushSync();
+    await store.ensureDirectorsReady();
+    const state = store.getState();
     const director = {
       id: crypto.randomUUID(),
-      name: String(name).trim(),
-      role: String(role).trim(),
-      photoUrl: String(photoUrl || '').trim(),
+      name: cleanName,
+      role: cleanRole,
+      photoUrl: cleanPhoto,
       whatsapp: normalizePhone(whatsapp || ''),
     };
-    store.getState().committeeDirectors.push(director);
-    store.persist();
-    res.status(201).json({ director });
+    const supaRes = await store.upsertDirectorInSupabase(
+      director,
+      state.committeeDirectors.length + 1
+    );
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ পরিচালক সংরক্ষণ করা যায়নি।' });
+      return;
+    }
+    state.committeeDirectors.push(director);
+    store.saveLocalOnly();
+    res.status(201).json({ director, committeeDirectors: state.committeeDirectors });
   });
 
-  app.delete('/api/main-admin/directors/:id', requireMainAdminAuth, async (req, res) => {
+  app.patch('/api/main-admin/directors/:id', requireMainAdminAuth, async (req, res) => {
+    const { name, role, photoUrl, whatsapp } = req.body || {};
+    await store.flushSync();
+    await store.ensureDirectorsReady();
     const state = store.getState();
     const idx = state.committeeDirectors.findIndex((d) => d.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'পরিচালক পাওয়া যায়নি।' });
       return;
     }
-    await store.deleteRowFromSupabase('committee_directors', req.params.id);
+    const existing = state.committeeDirectors[idx];
+    const nextName = name !== undefined ? String(name).trim() : existing.name;
+    const nextRole = role !== undefined ? String(role).trim() : existing.role;
+    if (!nextName || !nextRole) {
+      res.status(400).json({ error: 'নাম ও পদবী লিখুন।' });
+      return;
+    }
+    let nextPhoto = existing.photoUrl;
+    if (photoUrl !== undefined) {
+      const cleanPhoto = String(photoUrl || '').trim();
+      if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      nextPhoto = cleanPhoto;
+    }
+    const nextWhatsapp =
+      whatsapp !== undefined ? normalizePhone(String(whatsapp || '')) : existing.whatsapp;
+
+    const updated = {
+      ...existing,
+      name: nextName,
+      role: nextRole,
+      photoUrl: nextPhoto,
+      whatsapp: nextWhatsapp,
+    };
+    const supaRes = await store.upsertDirectorInSupabase(updated, idx + 1);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'পরিচালকের তথ্য আপডেট করা যায়নি।' });
+      return;
+    }
+    state.committeeDirectors[idx] = updated;
+    store.saveLocalOnly();
+    res.json({ director: updated, committeeDirectors: state.committeeDirectors });
+  });
+
+  app.delete('/api/main-admin/directors/:id', requireMainAdminAuth, async (req, res) => {
+    await store.flushSync();
+    await store.ensureDirectorsReady();
+    const state = store.getState();
+    const idx = state.committeeDirectors.findIndex((d) => d.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'পরিচালক পাওয়া যায়নি।' });
+      return;
+    }
+    const delRes = await store.deleteRowFromSupabase('committee_directors', req.params.id);
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'পরিচালক ডিলিট করা যায়নি।' });
+      return;
+    }
     state.committeeDirectors.splice(idx, 1);
     store.saveLocalOnly();
-    res.json({ ok: true });
+    res.json({ ok: true, committeeDirectors: state.committeeDirectors });
   });
 
   app.get('/api/main-admin/supabase-sql', requireMainAdminAuth, (_req, res) => {

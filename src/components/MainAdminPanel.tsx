@@ -22,6 +22,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Pencil,
   Search,
   Send,
   Settings,
@@ -376,6 +377,16 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   const [dirRole, setDirRole] = useState('');
   const [dirWhatsapp, setDirWhatsapp] = useState('');
   const [dirPhoto, setDirPhoto] = useState('');
+  const [addingDirector, setAddingDirector] = useState(false);
+  const [editingDirId, setEditingDirId] = useState<string | null>(null);
+  const [editDirForm, setEditDirForm] = useState<{
+    name: string;
+    role: string;
+    whatsapp: string;
+    photoUrl: string;
+  }>({ name: '', role: '', whatsapp: '', photoUrl: '' });
+  const [savingDirId, setSavingDirId] = useState<string | null>(null);
+  const [deletingDirId, setDeletingDirId] = useState<string | null>(null);
 
   // Supabase SQL & Live Sync
   const [supabaseSql, setSupabaseSql] = useState('');
@@ -689,13 +700,35 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     }
   };
 
+  const syncOverviewDirectors = (nextDirectors: CommitteeDirector[]) => {
+    setOverview((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, committeeDirectors: nextDirectors };
+      writeCachedOverview(next);
+      return next;
+    });
+  };
+
   const handleAddDirector = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingDirector) return;
+    setAddingDirector(true);
     try {
-      await apiFetch('/api/main-admin/directors', {
+      const res = await apiFetch<{
+        director: CommitteeDirector;
+        committeeDirectors?: CommitteeDirector[];
+      }>('/api/main-admin/directors', {
         method: 'POST',
-        body: JSON.stringify({ name: dirName, role: dirRole, whatsapp: dirWhatsapp, photoUrl: dirPhoto }),
+        body: JSON.stringify({
+          name: dirName,
+          role: dirRole,
+          whatsapp: dirWhatsapp,
+          photoUrl: dirPhoto,
+        }),
       });
+      if (Array.isArray(res.committeeDirectors)) {
+        syncOverviewDirectors(res.committeeDirectors);
+      }
       setDirName('');
       setDirRole('');
       setDirWhatsapp('');
@@ -704,16 +737,85 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       await loadOverview();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'যুক্ত করা যায়নি।');
+    } finally {
+      setAddingDirector(false);
+    }
+  };
+
+  const startEditDirector = (d: CommitteeDirector) => {
+    setEditingDirId(d.id);
+    setEditDirForm({
+      name: d.name || '',
+      role: d.role || '',
+      whatsapp: d.whatsapp || '',
+      photoUrl: d.photoUrl || '',
+    });
+  };
+
+  const handleCancelEditDirector = () => {
+    setEditingDirId(null);
+    setEditDirForm({ name: '', role: '', whatsapp: '', photoUrl: '' });
+  };
+
+  const handleSaveDirectorEdit = async (e: React.FormEvent, id: string) => {
+    e.preventDefault();
+    if (!editDirForm.name.trim() || !editDirForm.role.trim()) {
+      onToast('error', 'পরিচালকের নাম ও পদবী লিখুন।');
+      return;
+    }
+    setSavingDirId(id);
+    try {
+      const res = await apiFetch<{
+        director: CommitteeDirector;
+        committeeDirectors?: CommitteeDirector[];
+      }>(`/api/main-admin/directors/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editDirForm.name.trim(),
+          role: editDirForm.role.trim(),
+          whatsapp: editDirForm.whatsapp.trim(),
+          photoUrl: editDirForm.photoUrl,
+        }),
+      });
+      if (Array.isArray(res.committeeDirectors)) {
+        syncOverviewDirectors(res.committeeDirectors);
+      } else if (overview) {
+        syncOverviewDirectors(
+          overview.committeeDirectors.map((item) => (item.id === id ? res.director : item))
+        );
+      }
+      setEditingDirId(null);
+      onToast('success', 'পরিচালকের তথ্য আপডেট হয়েছে!');
+      await loadOverview();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'তথ্য আপডেট করা যায়নি।');
+    } finally {
+      setSavingDirId(null);
     }
   };
 
   const handleDeleteDirector = async (id: string) => {
+    if (deletingDirId) return;
+    setDeletingDirId(id);
     try {
-      await apiFetch(`/api/main-admin/directors/${id}`, { method: 'DELETE' });
+      const res = await apiFetch<{ ok: boolean; committeeDirectors?: CommitteeDirector[] }>(
+        `/api/main-admin/directors/${id}`,
+        { method: 'DELETE' }
+      );
+      if (editingDirId === id) {
+        setEditingDirId(null);
+      }
+      if (Array.isArray(res.committeeDirectors)) {
+        syncOverviewDirectors(res.committeeDirectors);
+      } else if (overview) {
+        syncOverviewDirectors(overview.committeeDirectors.filter((item) => item.id !== id));
+      }
       onToast('success', 'পরিচালক মুছে ফেলা হয়েছে।');
       await loadOverview();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    } finally {
+      setDeletingDirId(null);
     }
   };
 
@@ -2150,7 +2252,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
               {section === 'about' && devForm && (
                 <div className="space-y-6">
                   <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 space-y-4 shadow-xs">
-                    <h2 className="text-base font-bold">অ্যাপ পরিচালনা কমিটি যুক্ত করুন</h2>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-base font-bold">অ্যাপ পরিচালনা কমিটি যুক্ত ও এডিট করুন</h2>
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        মোট {overview.committeeDirectors.length} জন
+                      </span>
+                    </div>
                     <form onSubmit={handleAddDirector} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <input
                         type="text"
@@ -2175,54 +2282,215 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                         placeholder="হোয়াটসঅ্যাপ নাম্বার"
                         className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-sm font-mono"
                       />
-                      <label className="min-h-[42px] px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 flex items-center gap-2 cursor-pointer text-xs">
-                        <Upload className="w-4 h-4 text-[#6D4AFF]" />
-                        <span>{dirPhoto ? 'ছবি নির্বাচিত হয়েছে' : 'ছবি আপলোড'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={async (e) => {
-                            const f = e.target.files?.[0];
-                            if (f) setDirPhoto(await readFileAsResizedDataUrl(f, 400, 0.82));
-                          }}
-                          className="hidden"
-                        />
-                      </label>
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 flex items-center gap-2 cursor-pointer text-xs">
+                          <Upload className="w-4 h-4 text-[#6D4AFF] shrink-0" />
+                          <span className="truncate">
+                            {dirPhoto ? 'ছবি নির্বাচিত হয়েছে' : 'ছবি আপলোড'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (f) setDirPhoto(await readFileAsResizedDataUrl(f, 400, 0.82));
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                        {dirPhoto && (
+                          <button
+                            type="button"
+                            onClick={() => setDirPhoto('')}
+                            title="নির্বাচিত ছবি সরান"
+                            className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-rose-600 cursor-pointer shrink-0"
+                          >
+                            সরান
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="submit"
-                        className="sm:col-span-2 min-h-[42px] rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold cursor-pointer"
+                        disabled={addingDirector}
+                        className="sm:col-span-2 min-h-[42px] rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                       >
-                        পরিচালক যুক্ত করুন
+                        {addingDirector ? 'যুক্ত হচ্ছে...' : 'পরিচালক যুক্ত করুন'}
                       </button>
                     </form>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                      {overview.committeeDirectors.map((d) => (
-                        <div
-                          key={d.id}
-                          className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-3">
-                            <SafeImage
-                              src={d.photoUrl}
-                              alt={d.name}
-                              className="w-11 h-11 rounded-xl object-cover"
-                            />
-                            <div>
-                              <p className="text-sm font-bold">{d.name}</p>
-                              <p className="text-xs text-slate-500">{d.role}</p>
+                    {overview.committeeDirectors.length === 0 ? (
+                      <div className="p-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+                        পরিচালনা কমিটির কোনো সদস্য যুক্ত নেই। উপরের ফর্ম থেকে নতুন সদস্য যুক্ত করুন।
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                        {overview.committeeDirectors.map((d) => {
+                          const isEditing = editingDirId === d.id;
+                          const isSaving = savingDirId === d.id;
+                          const isDeleting = deletingDirId === d.id;
+                          return (
+                            <div
+                              key={d.id}
+                              className={`p-3.5 rounded-xl border transition-colors ${
+                                isEditing
+                                  ? 'sm:col-span-2 border-[#6D4AFF]/50 bg-slate-50/70 dark:bg-[#0D101B]/70'
+                                  : 'border-slate-200/80 dark:border-slate-800'
+                              }`}
+                            >
+                              {isEditing ? (
+                                <form
+                                  onSubmit={(e) => handleSaveDirectorEdit(e, d.id)}
+                                  className="space-y-3"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs font-bold text-[#6D4AFF]">
+                                      পরিচালকের তথ্য এডিট করুন
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={handleCancelEditDirector}
+                                      className="text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-pointer inline-flex items-center gap-1"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>বাতিল</span>
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <input
+                                      type="text"
+                                      value={editDirForm.name}
+                                      onChange={(e) =>
+                                        setEditDirForm((prev) => ({ ...prev, name: e.target.value }))
+                                      }
+                                      placeholder="পরিচালকের নাম"
+                                      required
+                                      className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151828] text-sm"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editDirForm.role}
+                                      onChange={(e) =>
+                                        setEditDirForm((prev) => ({ ...prev, role: e.target.value }))
+                                      }
+                                      placeholder="পদবী"
+                                      required
+                                      className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151828] text-sm"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editDirForm.whatsapp}
+                                      onChange={(e) =>
+                                        setEditDirForm((prev) => ({
+                                          ...prev,
+                                          whatsapp: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="হোয়াটসঅ্যাপ নাম্বার"
+                                      className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151828] text-sm font-mono"
+                                    />
+                                    <div className="flex items-center gap-2">
+                                      {editDirForm.photoUrl && (
+                                        <SafeImage
+                                          src={editDirForm.photoUrl}
+                                          alt={editDirForm.name || d.name}
+                                          className="w-10 h-10 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                        />
+                                      )}
+                                      <label className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#151828] flex items-center gap-2 cursor-pointer text-xs">
+                                        <Upload className="w-3.5 h-3.5 text-[#6D4AFF] shrink-0" />
+                                        <span className="truncate">
+                                          {editDirForm.photoUrl ? 'ছবি পরিবর্তন' : 'ছবি আপলোড'}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          onChange={async (e) => {
+                                            const f = e.target.files?.[0];
+                                            if (f) {
+                                              const url = await readFileAsResizedDataUrl(f, 400, 0.82);
+                                              setEditDirForm((prev) => ({ ...prev, photoUrl: url }));
+                                            }
+                                            e.target.value = '';
+                                          }}
+                                          className="hidden"
+                                        />
+                                      </label>
+                                      {editDirForm.photoUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditDirForm((prev) => ({ ...prev, photoUrl: '' }))
+                                          }
+                                          className="min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151828] text-xs text-rose-600 cursor-pointer shrink-0"
+                                        >
+                                          ছবি সরান
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={handleCancelEditDirector}
+                                      className="min-h-[38px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                                    >
+                                      বাতিল
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={isSaving}
+                                      className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {isSaving ? 'সেভ হচ্ছে...' : 'তথ্য সেভ করুন'}
+                                    </button>
+                                  </div>
+                                </form>
+                              ) : (
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <SafeImage
+                                      src={d.photoUrl}
+                                      alt={d.name}
+                                      fallbackLabel={d.name.slice(0, 2)}
+                                      className="w-11 h-11 rounded-xl object-cover shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-bold truncate">{d.name}</p>
+                                      <p className="text-xs text-slate-500 truncate">{d.role}</p>
+                                      {d.whatsapp && (
+                                        <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
+                                          {d.whatsapp}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditDirector(d)}
+                                      title="তথ্য এডিট করুন"
+                                      className="p-2 rounded-lg text-[#6D4AFF] hover:bg-[#6D4AFF]/10 cursor-pointer transition-colors"
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isDeleting}
+                                      onClick={() => handleDeleteDirector(d.id)}
+                                      title="পরিচালক ডিলিট করুন"
+                                      className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer transition-colors disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteDirector(d.id)}
-                            className="p-2 text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <form
