@@ -260,7 +260,7 @@ export function createApiApp(): Express {
       return;
     }
 
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -311,6 +311,7 @@ export function createApiApp(): Express {
 
     union.isClaimed = true;
     state.users.push(newUser);
+    await store.seedDefaultPoliciesForUnion(unionId);
     store.saveLocalOnly();
 
     const token = signToken({
@@ -1931,7 +1932,7 @@ export function createApiApp(): Express {
 
   // Main Admin: Union Registered Users Edit & Delete
   app.patch('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, async (req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const user = state.users.find((u) => u.id === req.params.id && u.unionId === req.params.unionId);
     if (!user) {
@@ -1953,6 +1954,13 @@ export function createApiApp(): Express {
     }
     if (req.body?.role === 'union_admin' || req.body?.role === 'sub_admin' || req.body?.role === 'user') {
       user.role = req.body.role;
+      if (req.body.role === 'union_admin') {
+        const union = state.unions.find((u) => u.id === user.unionId);
+        if (union && !union.isClaimed) {
+          union.isClaimed = true;
+          await store.upsertUnionInSupabase(union);
+        }
+      }
     }
     if (req.body?.isBlocked !== undefined) user.isBlocked = Boolean(req.body.isBlocked);
     const supaRes = await store.upsertUserInSupabase(user);
@@ -1965,25 +1973,51 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/main-admin/unions/:unionId/users/:id', requireMainAdminAuth, async (req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const idx = state.users.findIndex((u) => u.id === req.params.id && u.unionId === req.params.unionId);
     if (idx === -1) {
       res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
       return;
     }
+    const targetUser = state.users[idx];
+    if (targetUser.role === 'union_admin') {
+      const resetRes = await store.resetUnionData(targetUser.unionId);
+      if (!resetRes.ok) {
+        res.status(500).json({ error: resetRes.error || 'ইউনিয়নের ডেটা রিসেট করা যায়নি।' });
+        return;
+      }
+      res.json({ ok: true, unionReset: true, unionId: targetUser.unionId });
+      return;
+    }
+
+    await store.deleteWhereEqFromSupabase('password_reset_requests', 'user_id', req.params.id);
     const supaRes = await store.deleteRowFromSupabase('users', req.params.id);
     if (!supaRes.ok) {
       res.status(500).json({ error: supaRes.error || 'Supabase থেকে মুছে ফেলা যায়নি।' });
       return;
     }
     state.users.splice(idx, 1);
+    state.passwordResetRequests = state.passwordResetRequests.filter(
+      (r) => r.userId !== req.params.id
+    );
     store.saveLocalOnly();
-    res.json({ ok: true });
+    res.json({ ok: true, unionReset: false, unionId: targetUser.unionId });
+  });
+
+  app.post('/api/main-admin/unions/:id/reset', requireMainAdminAuth, async (req, res) => {
+    await store.ensureBootstrapReady();
+    const resetRes = await store.resetUnionData(req.params.id);
+    if (!resetRes.ok) {
+      res.status(500).json({ error: resetRes.error || 'ইউনিয়ন রিসেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    const union = store.getState().unions.find((u) => u.id === req.params.id) || null;
+    res.json({ ok: true, unionReset: true, unionId: req.params.id, union });
   });
 
   app.patch('/api/main-admin/unions/:id/toggle-block', requireMainAdminAuth, async (req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureBootstrapReady();
     const state = store.getState();
     const union = state.unions.find((u) => u.id === req.params.id);
     if (!union) {
@@ -2117,6 +2151,13 @@ export function createApiApp(): Express {
     }
     if (role === 'union_admin' || role === 'sub_admin' || role === 'user') {
       user.role = role;
+      if (role === 'union_admin') {
+        const targetUnion = state.unions.find((u) => u.id === user.unionId);
+        if (targetUnion && !targetUnion.isClaimed) {
+          targetUnion.isClaimed = true;
+          await store.upsertUnionInSupabase(targetUnion);
+        }
+      }
     }
     if (isBlocked !== undefined) user.isBlocked = Boolean(isBlocked);
     if (newPassword !== undefined && String(newPassword).trim()) {
@@ -2138,21 +2179,36 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/main-admin/users/:id', requireMainAdminAuth, async (req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const idx = state.users.findIndex((u) => u.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
       return;
     }
+    const targetUser = state.users[idx];
+    if (targetUser.role === 'union_admin') {
+      const resetRes = await store.resetUnionData(targetUser.unionId);
+      if (!resetRes.ok) {
+        res.status(500).json({ error: resetRes.error || 'ইউনিয়নের ডেটা রিসেট করা যায়নি।' });
+        return;
+      }
+      res.json({ ok: true, unionReset: true, unionId: targetUser.unionId });
+      return;
+    }
+
+    await store.deleteWhereEqFromSupabase('password_reset_requests', 'user_id', req.params.id);
     const supaRes = await store.deleteRowFromSupabase('users', req.params.id);
     if (!supaRes.ok) {
       res.status(500).json({ error: supaRes.error || 'Supabase থেকে মুছে ফেলা যায়নি।' });
       return;
     }
     state.users.splice(idx, 1);
+    state.passwordResetRequests = state.passwordResetRequests.filter(
+      (r) => r.userId !== req.params.id
+    );
     store.saveLocalOnly();
-    res.json({ ok: true });
+    res.json({ ok: true, unionReset: false, unionId: targetUser.unionId });
   });
 
   app.patch('/api/main-admin/users/:id/toggle-block', requireMainAdminAuth, async (req, res) => {

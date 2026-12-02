@@ -35,6 +35,7 @@ interface AuthPortalProps {
   globalSettings: GlobalSettings;
   unions: PublicUnionOption[];
   blockedNotice?: string | null;
+  onRefreshBootstrap?: () => Promise<void> | void;
   onAuthenticated: (user: AppUser) => void;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
@@ -72,12 +73,19 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   globalSettings,
   unions,
   blockedNotice,
+  onRefreshBootstrap,
   onAuthenticated,
   onToast,
 }) => {
   const [step, setStep] = useState<AuthStep>('welcome');
   const [registerMode, setRegisterMode] = useState<'union' | 'user'>('union');
   const [loginMode, setLoginMode] = useState<'union' | 'user'>('union');
+
+  React.useEffect(() => {
+    if (step === 'register') {
+      void onRefreshBootstrap?.();
+    }
+  }, [step, onRefreshBootstrap]);
   const [loading, setLoading] = useState(false);
   const [showPass, setShowPass] = useState(false);
 
@@ -254,6 +262,17 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <p className="text-xs sm:text-sm font-semibold tracking-wide text-cyan-50/95">
                   বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)
                 </p>
+
+                <div className="mt-4 pt-3 border-t border-white/20 w-full max-w-[390px] grid grid-cols-3 items-center divide-x divide-white/25">
+                  {['গীতানুগত্য', 'বিশ্বমানবতা', 'সংঘশক্তি'].map((motto) => (
+                    <span
+                      key={motto}
+                      className="font-bengali-editorial px-2 text-center text-[13px] sm:text-[15px] font-bold tracking-[0.04em] text-[#FEF3C7] drop-shadow-sm select-none"
+                    >
+                      {motto}
+                    </span>
+                  ))}
+                </div>
               </motion.div>
             )}
 
@@ -437,10 +456,32 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     >
                       {unions.map((u) => (
                         <option key={u.id} value={u.id}>
-                          {u.name} {registerMode === 'union' && u.isClaimed ? '(নিবন্ধিত)' : ''}
+                          {u.name}{' '}
+                          {registerMode === 'union'
+                            ? u.isClaimed
+                              ? '(নিবন্ধিত)'
+                              : '(অনিবন্ধিত)'
+                            : ''}
                         </option>
                       ))}
                     </select>
+                    {registerMode === 'union' && (() => {
+                      const picked = unions.find((u) => u.id === unionId);
+                      if (!picked) return null;
+                      return (
+                        <p
+                          className={`mt-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg inline-block ${
+                            picked.isClaimed
+                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          }`}
+                        >
+                          {picked.isClaimed
+                            ? 'এই ইউনিয়নটি ইতিমধ্যে নিবন্ধিত — নতুন ইউজার হিসেবে রেজিস্ট্রার করুন।'
+                            : 'এই ইউনিয়নটি অনিবন্ধিত — নতুন ইউনিয়ন এডমিন হিসেবে রেজিস্ট্রেশন করা যাবে।'}
+                        </p>
+                      );
+                    })()}
                   </div>
 
                   {/* ২ - আপনার নাম */}

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   Ban,
   BarChart3,
   Building2,
@@ -16,6 +17,7 @@ import {
   ListChecks,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Trash2,
   Upload,
@@ -880,17 +882,72 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
     }
   };
 
-  const handleDeleteUser = async (id: string) => {
+  const [confirmAction, setConfirmAction] = useState<
+    | { type: 'reset_union' }
+    | { type: 'delete_user'; user: AppUser }
+    | null
+  >(null);
+
+  const clearUnionClientCaches = (unionId: string) => {
+    try {
+      localStorage.removeItem(`bagishik_admin_union_v1_${unionId}`);
+      localStorage.removeItem(`bagishik_union_dashboard_v1_${unionId}`);
+      localStorage.removeItem('bagishik_admin_users_v1');
+      localStorage.removeItem('bagishik_bootstrap_cache_v1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const executeResetUnion = async () => {
     setBusy(true);
     try {
-      await apiFetch(`/api/main-admin/unions/${selectedUnionId}/users/${id}`, { method: 'DELETE' });
-      onToast('success', 'অ্যাকাউন্ট মুছে ফেলা হয়েছে।');
-      await reloadBoth();
+      await apiFetch(`/api/main-admin/unions/${selectedUnionId}/reset`, { method: 'POST' });
+      clearUnionClientCaches(selectedUnionId);
+      setConfirmAction(null);
+      onToast(
+        'success',
+        'ইউনিয়নের সকল ডেটা মুছে ফেলা হয়েছে এবং রেজিস্টার পেজে এটি অনিবন্ধিত হিসেবে সেট হয়েছে।'
+      );
+      await reloadBoth(selectedUnionId);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'ইউনিয়ন রিসেট করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const executeDeleteUser = async (target: AppUser) => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; unionReset?: boolean }>(
+        `/api/main-admin/unions/${selectedUnionId}/users/${target.id}`,
+        { method: 'DELETE' }
+      );
+      clearUnionClientCaches(selectedUnionId);
+      setConfirmAction(null);
+      if (res.unionReset) {
+        onToast(
+          'success',
+          'ইউনিয়ন এডমিন ও উক্ত ইউনিয়নের সকল ডেটা মুছে ফেলা হয়েছে। ইউনিয়নটি এখন অনিবন্ধিত।'
+        );
+      } else {
+        onToast('success', 'অ্যাকাউন্ট মুছে ফেলা হয়েছে।');
+      }
+      await reloadBoth(selectedUnionId);
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDeleteUser = (target: AppUser) => {
+    if (target.role === 'union_admin') {
+      setConfirmAction({ type: 'delete_user', user: target });
+      return;
+    }
+    void executeDeleteUser(target);
   };
 
   // =========================================================================
@@ -1230,22 +1287,34 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onToggleUnionBlock(unionDetail.union.id)}
-                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                      unionDetail.union.isBlocked
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-rose-600 text-white'
-                    }`}
-                  >
-                    <Ban className="w-3.5 h-3.5" />
-                    <span>
-                      {unionDetail.union.isBlocked
-                        ? 'ইউনিয়ন আনব্লক করুন'
-                        : 'ইউনিয়ন ব্লক করুন'}
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction({ type: 'reset_union' })}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 cursor-pointer"
+                      title="ইউনিয়নের সব ডেটা মুছে পুনরায় অনিবন্ধিত করুন"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>ইউনিয়ন রিসেট</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleUnionBlock(unionDetail.union.id)}
+                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                        unionDetail.union.isBlocked
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>
+                        {unionDetail.union.isBlocked
+                          ? 'ইউনিয়ন আনব্লক করুন'
+                          : 'ইউনিয়ন ব্লক করুন'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* DEDICATED INDIVIDUAL GRAPHS FOR CLICKED UNION */}
@@ -3289,9 +3358,13 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteUser(u.id)}
+                                  onClick={() => handleDeleteUser(u)}
                                   className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
-                                  title="মুছুন"
+                                  title={
+                                    u.role === 'union_admin'
+                                      ? 'এডমিন রিমুভ ও সম্পূর্ণ ইউনিয়ন রিসেট করুন'
+                                      : 'মুছুন'
+                                  }
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -3321,6 +3394,52 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
           transactions={unionDetail.transactions}
           onToast={onToast}
         />
+      )}
+
+      {confirmAction && unionDetail && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151828] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {confirmAction.type === 'reset_union'
+                    ? 'ইউনিয়নের সব ডেটা রিসেট করবেন?'
+                    : 'ইউনিয়ন এডমিন রিমুভ ও ডেটা মুছবেন?'}
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {confirmAction.type === 'delete_user'
+                    ? `এডমিন "${confirmAction.user.name}"-কে রিমুভ করলে "${unionDetail.union.name}"-এর সকল ডেটা (সদস্য, স্কুল, শিক্ষার্থী, ইভেন্ট, হিসাব, মিটিং, গ্যালারি, নীতিমালা ও সকল অ্যাকাউন্ট) স্থায়ীভাবে মুছে যাবে এবং রেজিস্টার পেজে এটি "অনিবন্ধিত" দেখাবে।`
+                    : `"${unionDetail.union.name}"-কে রিসেট করলে এই ইউনিয়নের সকল ডেটা (সদস্য, স্কুল, শিক্ষার্থী, ইভেন্ট, হিসাব, মিটিং, গ্যালারি, নীতিমালা ও সকল অ্যাকাউন্ট) স্থায়ীভাবে মুছে যাবে এবং রেজিস্টার পেজে নতুন করে নিবন্ধন করা যাবে।`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmAction(null)}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  confirmAction.type === 'reset_union'
+                    ? void executeResetUnion()
+                    : void executeDeleteUser(confirmAction.user)
+                }
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {busy ? 'মুছে ফেলা হচ্ছে...' : 'হ্যাঁ, সব মুছে অনিবন্ধিত করুন'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

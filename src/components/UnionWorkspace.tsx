@@ -27,7 +27,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { ApiError, apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
 import { NAV_SPRING } from '../lib/motionPresets.ts';
 import {
   type AppUser,
@@ -223,6 +223,16 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
         setSelectedSchool(refreshed);
       }
     } catch (err: unknown) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        try {
+          localStorage.removeItem(`${DASHBOARD_CACHE_PREFIX}${user.unionId}`);
+        } catch {
+          // ignore
+        }
+        onToast('error', err.message || 'আপনার অ্যাকাউন্টটি আর সক্রিয় নেই।');
+        await onLogout();
+        return;
+      }
       onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড করা যায়নি।');
     }
   };

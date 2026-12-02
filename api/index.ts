@@ -24,6 +24,7 @@ export default async function handler(req: Request, res: Response): Promise<void
     const isLightweightRoute =
       pathOnly === '/api/bootstrap' ||
       pathOnly === '/api/auth/me' ||
+      pathOnly === '/api/auth/register-union' ||
       pathOnly === '/api/union/dashboard' ||
       pathOnly === '/api/main-admin/status' ||
       pathOnly === '/api/main-admin/login' ||
@@ -33,6 +34,10 @@ export default async function handler(req: Request, res: Response): Promise<void
       pathOnly === '/api/main-admin/supabase-status' ||
       pathOnly === '/api/main-admin/attendance/teachers' ||
       pathOnly === '/api/main-admin/attendance/records' ||
+      (req.method === 'DELETE' && /^\/api\/main-admin\/users\/[^/]+$/.test(pathOnly)) ||
+      (req.method === 'DELETE' && /^\/api\/main-admin\/unions\/[^/]+\/users\/[^/]+$/.test(pathOnly)) ||
+      (req.method === 'POST' && /^\/api\/main-admin\/unions\/[^/]+\/reset$/.test(pathOnly)) ||
+      (req.method === 'PATCH' && /^\/api\/main-admin\/unions\/[^/]+\/toggle-block$/.test(pathOnly)) ||
       (req.method === 'GET' && /^\/api\/main-admin\/unions\/[^/]+$/.test(pathOnly));
 
     if (!isLightweightRoute) {

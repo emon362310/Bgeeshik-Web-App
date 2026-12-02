@@ -176,6 +176,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    void refreshInitialData();
   };
 
   const toggleTheme = () => {
@@ -226,10 +227,12 @@ export default function App() {
             globalSettings={bootstrap.globalSettings}
             unions={bootstrap.unions}
             blockedNotice={blockedNotice}
+            onRefreshBootstrap={refreshInitialData}
             onAuthenticated={(u) => {
               setBlockedNotice(null);
               setCurrentUser(u);
               writeCachedUser(u);
+              void refreshInitialData();
             }}
             onToast={showToast}
           />

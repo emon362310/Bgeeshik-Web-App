@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Check,
   Copy,
@@ -207,17 +208,45 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
     }
   };
 
-  const handleDeleteUser = async (id: string) => {
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<AdminUserDirectoryEntry | null>(null);
+
+  const executeDeleteUser = async (target: AdminUserDirectoryEntry) => {
     setBusy(true);
     try {
-      await apiFetch(`/api/main-admin/users/${id}`, { method: 'DELETE' });
-      onToast('success', 'ইউজার অ্যাকাউন্ট মুছে ফেলা হয়েছে।');
+      const res = await apiFetch<{ ok: boolean; unionReset?: boolean }>(
+        `/api/main-admin/users/${target.id}`,
+        { method: 'DELETE' }
+      );
+      try {
+        localStorage.removeItem(`bagishik_admin_union_v1_${target.unionId}`);
+        localStorage.removeItem(`bagishik_union_dashboard_v1_${target.unionId}`);
+        localStorage.removeItem('bagishik_bootstrap_cache_v1');
+      } catch {
+        // ignore storage errors
+      }
+      setConfirmDeleteUser(null);
+      if (res.unionReset) {
+        onToast(
+          'success',
+          'ইউনিয়ন এডমিন ও উক্ত ইউনিয়নের সকল ডেটা মুছে ফেলা হয়েছে। ইউনিয়নটি এখন অনিবন্ধিত।'
+        );
+      } else {
+        onToast('success', 'ইউজার অ্যাকাউন্ট মুছে ফেলা হয়েছে।');
+      }
       await Promise.all([loadUsers(), onRefreshOverview()]);
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDeleteUser = (target: AdminUserDirectoryEntry) => {
+    if (target.role === 'union_admin') {
+      setConfirmDeleteUser(target);
+      return;
+    }
+    void executeDeleteUser(target);
   };
 
   const handleCopy = async (id: string, val: string, label: string) => {
@@ -643,9 +672,13 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteUser(u.id)}
+                          onClick={() => handleDeleteUser(u)}
                           className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
-                          title="মুছুন"
+                          title={
+                            u.role === 'union_admin'
+                              ? 'এডমিন রিমুভ ও সম্পূর্ণ ইউনিয়ন রিসেট করুন'
+                              : 'মুছুন'
+                          }
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -758,6 +791,44 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {confirmDeleteUser && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151828] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  ইউনিয়ন এডমিন রিমুভ ও ডেটা মুছবেন?
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  এডমিন &ldquo;{confirmDeleteUser.name}&rdquo;-কে রিমুভ করলে &ldquo;{confirmDeleteUser.unionName}&rdquo;-এর সকল ডেটা (সদস্য, স্কুল, শিক্ষার্থী, ইভেন্ট, হিসাব, মিটিং, গ্যালারি, নীতিমালা ও সকল অ্যাকাউন্ট) স্থায়ীভাবে মুছে যাবে এবং রেজিস্টার পেজে এটি &ldquo;অনিবন্ধিত&rdquo; হিসেবে দেখাবে।
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void executeDeleteUser(confirmDeleteUser)}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {busy ? 'মুছে ফেলা হচ্ছে...' : 'হ্যাঁ, রিমুভ ও অনিবন্ধিত করুন'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

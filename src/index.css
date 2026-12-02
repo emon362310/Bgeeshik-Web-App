@@ -41,6 +41,10 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  .font-bengali-editorial {
+    font-family: 'Noto Serif Bengali', 'Noto Sans Bengali', serif;
+  }
 }
 
 /* Custom subtle scrollbar */

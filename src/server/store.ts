@@ -1772,6 +1772,169 @@ class BagishikStore {
     return { ok: true };
   }
 
+  public async seedDefaultPoliciesForUnion(unionId: string): Promise<void> {
+    const existing = this.state.policies.filter((p) => p.unionId === unionId);
+    if (existing.length > 0) return;
+
+    const seeded: PolicyStep[] = DEFAULT_POLICIES_TEMPLATE.map((tmpl) => ({
+      id: crypto.randomUUID(),
+      unionId,
+      stepNumber: tmpl.stepNumber,
+      title: tmpl.title,
+      description: tmpl.description,
+    }));
+
+    if (this.supabase) {
+      await this.supabase.from('union_policies').insert(
+        seeded.map((p) => ({
+          id: p.id,
+          union_id: p.unionId,
+          step_number: p.stepNumber,
+          title: p.title,
+          description: p.description,
+        }))
+      );
+    }
+
+    this.state.policies.push(...seeded);
+    this.saveLocalOnly();
+  }
+
+  public async resetUnionData(unionId: string): Promise<{ ok: boolean; error?: string }> {
+    const unionIdx = this.state.unions.findIndex((u) => u.id === unionId);
+    if (unionIdx === -1) {
+      return { ok: false, error: 'ইউনিয়ন খুঁজে পাওয়া যায়নি।' };
+    }
+
+    const canonical = UNION_LIST.find((item) => item.id === unionId);
+    const currentUnion = this.state.unions[unionIdx];
+    const defaultLogo = this.state.globalSettings.appLogoUrl || DEFAULT_LOGO_URL;
+
+    const resetUnion: UnionInfo = {
+      id: currentUnion.id,
+      serialNo: canonical?.serialNo ?? currentUnion.serialNo,
+      name: canonical?.name ?? currentUnion.name,
+      logoUrl: defaultLogo,
+      contactFacebook: 'https://facebook.com',
+      contactWhatsapp: '+8801800000000',
+      contactEmergency: '+8801700000000',
+      isClaimed: false,
+      isBlocked: false,
+    };
+
+    if (this.supabase) {
+      const client = this.supabase;
+      const [remoteStudentsRes, remoteSessionsRes, remoteTeachersRes] = await Promise.all([
+        client.from('school_students').select('id').eq('union_id', unionId),
+        client.from('attendance_sessions').select('id').eq('union_id', unionId),
+        client.from('attendance_teachers').select('id').eq('union_id', unionId),
+      ]);
+
+      const studentIds = Array.from(
+        new Set([
+          ...this.state.students.filter((st) => st.unionId === unionId).map((st) => st.id),
+          ...(Array.isArray(remoteStudentsRes.data)
+            ? remoteStudentsRes.data.map((r: { id: string }) => String(r.id))
+            : []),
+        ])
+      );
+      const sessionIds = Array.from(
+        new Set(
+          Array.isArray(remoteSessionsRes.data)
+            ? remoteSessionsRes.data.map((s: { id: string }) => String(s.id))
+            : []
+        )
+      );
+      const teacherIds = Array.from(
+        new Set([
+          ...this.state.attendanceTeachers
+            .filter((t) => t.unionId === unionId)
+            .map((t) => t.id),
+          ...(Array.isArray(remoteTeachersRes.data)
+            ? remoteTeachersRes.data.map((t: { id: string }) => String(t.id))
+            : []),
+        ])
+      );
+
+      if (sessionIds.length > 0) {
+        await client.from('attendance_records').delete().in('session_id', sessionIds);
+      }
+      if (studentIds.length > 0) {
+        await client.from('attendance_records').delete().in('student_id', studentIds);
+      }
+      await client.from('attendance_sessions').delete().eq('union_id', unionId);
+
+      if (teacherIds.length > 0) {
+        await client.from('teacher_approvals').delete().in('teacher_id', teacherIds);
+      }
+      await client.from('attendance_teachers').delete().eq('union_id', unionId);
+
+      const childDeletes = await Promise.all([
+        client.from('school_students').delete().eq('union_id', unionId),
+        client.from('union_transactions').delete().eq('union_id', unionId),
+        client.from('union_events').delete().eq('union_id', unionId),
+        client.from('union_members').delete().eq('union_id', unionId),
+        client.from('union_meetings').delete().eq('union_id', unionId),
+        client.from('union_monthly_fees').delete().eq('union_id', unionId),
+        client.from('union_gallery').delete().eq('union_id', unionId),
+        client.from('union_birthday_cards').delete().eq('union_id', unionId),
+        client.from('union_policies').delete().eq('union_id', unionId),
+        client.from('password_reset_requests').delete().eq('union_id', unionId),
+      ]);
+
+      const childErr = childDeletes.find((res) => res.error)?.error;
+      if (childErr) {
+        return { ok: false, error: childErr.message };
+      }
+
+      const { error: schoolErr } = await client.from('union_schools').delete().eq('union_id', unionId);
+      if (schoolErr) {
+        return { ok: false, error: schoolErr.message };
+      }
+
+      const { error: usersErr } = await client.from('users').delete().eq('union_id', unionId);
+      if (usersErr) {
+        return { ok: false, error: usersErr.message };
+      }
+
+      const unionUpsertRes = await this.upsertUnionInSupabase(resetUnion);
+      if (!unionUpsertRes.ok) {
+        return { ok: false, error: unionUpsertRes.error || 'ইউনিয়ন রিসেট আপডেট ব্যর্থ হয়েছে।' };
+      }
+    }
+
+    // Update in-memory store immediately
+    this.state.unions[unionIdx] = resetUnion;
+    this.state.users = this.state.users.filter((u) => u.unionId !== unionId);
+    this.state.passwordResetRequests = this.state.passwordResetRequests.filter(
+      (r) => r.unionId !== unionId
+    );
+    this.state.policies = this.state.policies.filter((p) => p.unionId !== unionId);
+    this.state.birthdayCards = this.state.birthdayCards.filter((b) => b.unionId !== unionId);
+    this.state.gallery = this.state.gallery.filter((g) => g.unionId !== unionId);
+    this.state.monthlyFees = this.state.monthlyFees.filter((f) => f.unionId !== unionId);
+    this.state.meetings = this.state.meetings.filter((m) => m.unionId !== unionId);
+    this.state.members = this.state.members.filter((m) => m.unionId !== unionId);
+    this.state.schools = this.state.schools.filter((s) => s.unionId !== unionId);
+    this.state.students = this.state.students.filter((st) => st.unionId !== unionId);
+    this.state.events = this.state.events.filter((e) => e.unionId !== unionId);
+    this.state.transactions = this.state.transactions.filter((tx) => tx.unionId !== unionId);
+    this.state.attendanceTeachers = this.state.attendanceTeachers.filter(
+      (t) => t.unionId !== unionId
+    );
+    this.state.attendanceRecords = this.state.attendanceRecords.filter(
+      (ar) => ar.unionId !== unionId
+    );
+
+    this.lastBootstrapAt = 0;
+    this.unionHydrateTimestamps.delete(unionId);
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    this.saveLocalOnly();
+
+    return { ok: true };
+  }
+
   public async unlinkEventTransactionsInSupabase(
     eventId: string
   ): Promise<{ ok: boolean; error?: string }> {
