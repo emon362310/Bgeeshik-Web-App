@@ -358,10 +358,12 @@ class BagishikStore {
   private lastBootstrapAt = 0;
   private activeBootstrapPromise: Promise<void> | null = null;
 
-  public async ensureBootstrapReady(): Promise<void> {
+  public async ensureBootstrapReady(force = false): Promise<void> {
     if (!this.supabase) return;
-    if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
-    if (this.lastBootstrapAt > 0 && Date.now() - this.lastBootstrapAt < 4_000) return;
+    if (!force) {
+      if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
+      if (this.lastBootstrapAt > 0 && Date.now() - this.lastBootstrapAt < 4_000) return;
+    }
 
     if (this.activeBootstrapPromise) {
       await this.activeBootstrapPromise;
@@ -370,12 +372,13 @@ class BagishikStore {
 
     const runBootstrapQuery = async () => {
       const client = this.supabase!;
-      const [settingsRes, unionsRes] = await Promise.all([
+      const [settingsRes, unionsRes, adminsRes] = await Promise.all([
         client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
         client
           .from('unions')
           .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
           .order('serial_no', { ascending: true }),
+        client.from('users').select('union_id').eq('role', 'union_admin'),
       ]);
 
       if (unionsRes.error) {
@@ -420,6 +423,14 @@ class BagishikStore {
           isBlocked: Boolean(u.is_blocked),
         }));
       }
+
+      if (!adminsRes.error && Array.isArray(adminsRes.data)) {
+        const adminUnionIds = new Set(
+          adminsRes.data.map((r: { union_id?: unknown }) => String(r.union_id || ''))
+        );
+        await this.reconcileOrphanedClaimedUnions(adminUnionIds);
+      }
+
       this.lastBootstrapAt = Date.now();
     };
 
@@ -724,6 +735,15 @@ class BagishikStore {
             createdAt: String(tx.created_at || new Date().toISOString()),
           }))
         );
+      }
+
+      const loadedUnion = this.state.unions.find((u) => u.id === unionId);
+      const hasUnionAdmin =
+        !usersRes.error &&
+        Array.isArray(usersRes.data) &&
+        usersRes.data.some((u: Record<string, unknown>) => u.role === 'union_admin');
+      if (loadedUnion?.isClaimed && !usersRes.error && Array.isArray(usersRes.data) && !hasUnionAdmin) {
+        await this.resetUnionData(unionId);
       }
 
       this.unionHydrateTimestamps.set(unionId, Date.now());
@@ -1059,6 +1079,12 @@ class BagishikStore {
                 )
               : this.state.attendanceRecords,
         };
+        const adminUnionIds = new Set(
+          this.state.users
+            .filter((u) => u.role === 'union_admin')
+            .map((u) => u.unionId)
+        );
+        await this.reconcileOrphanedClaimedUnions(adminUnionIds);
         this.saveState();
         this.lastSyncAt = new Date().toISOString();
         this.lastSyncError = null;
@@ -1798,6 +1824,22 @@ class BagishikStore {
 
     this.state.policies.push(...seeded);
     this.saveLocalOnly();
+  }
+
+  private async reconcileOrphanedClaimedUnions(
+    adminUnionIds: Set<string>
+  ): Promise<Set<string>> {
+    const orphaned = this.state.unions.filter(
+      (u) => u.isClaimed && !adminUnionIds.has(u.id)
+    );
+    const resetIds = new Set<string>();
+    for (const u of orphaned) {
+      const res = await this.resetUnionData(u.id);
+      if (res.ok) {
+        resetIds.add(u.id);
+      }
+    }
+    return resetIds;
   }
 
   public async resetUnionData(unionId: string): Promise<{ ok: boolean; error?: string }> {
@@ -2642,14 +2684,14 @@ class BagishikStore {
         client.from('slider_images').select('*').order('sort_order', { ascending: true }),
         client.from('committee_directors').select('*').order('sort_order', { ascending: true }),
         client.from('password_reset_requests').select('*'),
-        client.from('users').select('id'),
+        client.from('users').select('id, union_id, role'),
         client.from('union_schools').select('id, union_id'),
         client.from('school_students').select('id, union_id'),
         client.from('union_members').select('id, union_id'),
         client.from('union_events').select('id, union_id, is_completed'),
         client.from('union_meetings').select('id, union_id, is_completed'),
         client.from('union_transactions').select('union_id, tx_type, amount'),
-        client.from('attendance_teachers').select('id, approval_status'),
+        client.from('attendance_teachers').select('id, union_id, approval_status'),
         client.from('attendance_records').select('id', { count: 'exact', head: true }),
       ]);
 
@@ -2724,46 +2766,73 @@ class BagishikStore {
         }));
       }
 
+      let reconciledIds = new Set<string>();
+      if (!usersRes.error && Array.isArray(usersRes.data)) {
+        const adminUnionIds = new Set(
+          usersRes.data
+            .filter((u: Record<string, unknown>) => u.role === 'union_admin')
+            .map((u: Record<string, unknown>) => String(u.union_id || ''))
+        );
+        reconciledIds = await this.reconcileOrphanedClaimedUnions(adminUnionIds);
+      }
+
       const unions = this.state.unions;
-      const schools = !schoolsRes.error && Array.isArray(schoolsRes.data)
+      const schools = (!schoolsRes.error && Array.isArray(schoolsRes.data)
         ? schoolsRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
-        : this.state.schools;
-      const students = !studentsRes.error && Array.isArray(studentsRes.data)
+        : this.state.schools
+      ).filter((item) => !reconciledIds.has(item.unionId));
+      const students = (!studentsRes.error && Array.isArray(studentsRes.data)
         ? studentsRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
-        : this.state.students;
-      const members = !membersRes.error && Array.isArray(membersRes.data)
+        : this.state.students
+      ).filter((item) => !reconciledIds.has(item.unionId));
+      const members = (!membersRes.error && Array.isArray(membersRes.data)
         ? membersRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
-        : this.state.members;
-      const events = !eventsRes.error && Array.isArray(eventsRes.data)
+        : this.state.members
+      ).filter((item) => !reconciledIds.has(item.unionId));
+      const events = (!eventsRes.error && Array.isArray(eventsRes.data)
         ? eventsRes.data.map((r: Record<string, unknown>) => ({
             unionId: String(r.union_id || ''),
             isCompleted: r.is_completed !== undefined ? Boolean(r.is_completed) : true,
           }))
-        : this.state.events;
-      const meetings = !meetingsRes.error && Array.isArray(meetingsRes.data)
+        : this.state.events
+      ).filter((item) => !reconciledIds.has(item.unionId));
+      const meetings = (!meetingsRes.error && Array.isArray(meetingsRes.data)
         ? meetingsRes.data.map((r: Record<string, unknown>) => ({
             unionId: String(r.union_id || ''),
             isCompleted: Boolean(r.is_completed),
           }))
-        : this.state.meetings;
-      const txs = !txsRes.error && Array.isArray(txsRes.data)
+        : this.state.meetings
+      ).filter((item) => !reconciledIds.has(item.unionId));
+      const txs = (!txsRes.error && Array.isArray(txsRes.data)
         ? txsRes.data.map((r: Record<string, unknown>) => ({
             unionId: String(r.union_id || ''),
             txType: r.tx_type === 'expense' ? ('expense' as const) : ('income' as const),
             amount: Number(r.amount || 0),
           }))
-        : this.state.transactions;
+        : this.state.transactions
+      ).filter((item) => !reconciledIds.has(item.unionId));
       const usersCount = !usersRes.error && Array.isArray(usersRes.data)
-        ? usersRes.data.length
+        ? usersRes.data.filter(
+            (u: Record<string, unknown>) => !reconciledIds.has(String(u.union_id || ''))
+          ).length
         : this.state.users.length;
-      const attTeachersList = !attTeachersRes.error && Array.isArray(attTeachersRes.data)
-        ? attTeachersRes.data
-        : this.state.attendanceTeachers.map((t) => ({ approval_status: t.approvalStatus }));
+      const attTeachersList = (!attTeachersRes.error && Array.isArray(attTeachersRes.data)
+        ? attTeachersRes.data.map((t: Record<string, unknown>) => ({
+            union_id: String(t.union_id || ''),
+            approval_status: t.approval_status,
+          }))
+        : this.state.attendanceTeachers.map((t) => ({
+            union_id: t.unionId,
+            approval_status: t.approvalStatus,
+          }))
+      ).filter((t) => !reconciledIds.has(String(t.union_id || '')));
       const pendingTeacherApprovals = attTeachersList.filter(
         (t: Record<string, unknown>) => String(t.approval_status || 'pending').toLowerCase() === 'pending'
       ).length;
       const attRecordsCount =
-        !attRecordsCountRes.error && typeof attRecordsCountRes.count === 'number'
+        reconciledIds.size > 0
+          ? this.state.attendanceRecords.length
+          : !attRecordsCountRes.error && typeof attRecordsCountRes.count === 'number'
           ? attRecordsCountRes.count
           : this.state.attendanceRecords.length;
 

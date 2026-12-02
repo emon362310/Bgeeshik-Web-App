@@ -200,7 +200,7 @@ export function createApiApp(): Express {
   // --------------------------------------------------------------------------
 
   app.get('/api/bootstrap', async (_req, res) => {
-    await store.ensureBootstrapReady();
+    await store.ensureBootstrapReady(true);
     res.json(store.getPublicBootstrap());
   });
 
@@ -297,15 +297,16 @@ export function createApiApp(): Express {
       createdAt: new Date().toISOString(),
     };
 
-    const updatedUnion = { ...union, isClaimed: true };
-    const supaUnionRes = await store.upsertUnionInSupabase(updatedUnion);
-    if (!supaUnionRes.ok) {
-      res.status(500).json({ error: supaUnionRes.error || 'Supabase-এ ইউনিয়ন আপডেট ব্যর্থ হয়েছে।' });
-      return;
-    }
     const supaUserRes = await store.upsertUserInSupabase(newUser);
     if (!supaUserRes.ok) {
       res.status(500).json({ error: supaUserRes.error || 'Supabase-এ অ্যাকাউন্ট সংরক্ষণ ব্যর্থ হয়েছে।' });
+      return;
+    }
+    const updatedUnion = { ...union, isClaimed: true };
+    const supaUnionRes = await store.upsertUnionInSupabase(updatedUnion);
+    if (!supaUnionRes.ok) {
+      await store.deleteRowFromSupabase('users', newUser.id);
+      res.status(500).json({ error: supaUnionRes.error || 'Supabase-এ ইউনিয়ন আপডেট ব্যর্থ হয়েছে।' });
       return;
     }
 
@@ -2086,10 +2087,6 @@ export function createApiApp(): Express {
     }
     const chosenRole =
       role === 'union_admin' || role === 'sub_admin' || role === 'user' ? role : 'user';
-    if (chosenRole === 'union_admin') {
-      union.isClaimed = true;
-      await store.upsertUnionInSupabase(union);
-    }
     const newUser: StoredUser = {
       id: crypto.randomUUID(),
       unionId,
@@ -2107,6 +2104,10 @@ export function createApiApp(): Express {
     if (!supaRes.ok) {
       res.status(500).json({ error: supaRes.error || 'Supabase-এ অ্যাকাউন্ট সংরক্ষণ ব্যর্থ হয়েছে।' });
       return;
+    }
+    if (chosenRole === 'union_admin') {
+      union.isClaimed = true;
+      await store.upsertUnionInSupabase(union);
     }
     state.users.push(newUser);
     store.saveLocalOnly();

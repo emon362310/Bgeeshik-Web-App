@@ -220,6 +220,8 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
       try {
         localStorage.removeItem(`bagishik_admin_union_v1_${target.unionId}`);
         localStorage.removeItem(`bagishik_union_dashboard_v1_${target.unionId}`);
+        localStorage.removeItem('bagishik_admin_overview_v1');
+        localStorage.removeItem('bagishik_admin_users_v1');
         localStorage.removeItem('bagishik_bootstrap_cache_v1');
       } catch {
         // ignore storage errors
