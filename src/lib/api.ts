@@ -7,23 +7,63 @@ export class ApiError extends Error {
 }
 
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const isSafeRetryable = method === 'GET' || method === 'HEAD';
+  const maxAttempts = isSafeRetryable ? 3 : 1;
+
   const headers = new Headers(options.headers || {});
   headers.set('X-Requested-With', 'XMLHttpRequest');
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 14_000) : null;
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(data?.error || 'সার্ভারে একটি ত্রুটি ঘটেছে।', res.status);
+    try {
+      const res = await fetch(url, {
+        ...options,
+        headers,
+        credentials: 'include',
+        signal: options.signal ?? controller?.signal,
+      });
+
+      if (timeoutId) clearTimeout(timeoutId);
+
+      // Retry transient upstream 502/503/504 errors on GET requests
+      if (isSafeRetryable && (res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, attempt * 450));
+        continue;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new ApiError(data?.error || 'সার্ভারে একটি ত্রুটি ঘটেছে।', res.status);
+      }
+      return data as T;
+    } catch (err: unknown) {
+      if (timeoutId) clearTimeout(timeoutId);
+      lastError = err;
+      // Do not retry explicit HTTP 4xx/5xx ApiErrors
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, attempt * 450));
+        continue;
+      }
+    }
   }
-  return data as T;
+
+  if (lastError instanceof Error) {
+    if (lastError.name === 'AbortError') {
+      throw new Error('সার্ভার রেসপন্স সময়সীমা অতিক্রম করেছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
+    }
+    throw lastError;
+  }
+  throw new Error('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।');
 }
 
 export function formatWhatsAppHref(phone: string, text?: string): string {

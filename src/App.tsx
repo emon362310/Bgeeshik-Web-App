@@ -58,24 +58,48 @@ export default function App() {
   }, []);
 
   const loadInitialData = useCallback(async () => {
+    const BOOTSTRAP_CACHE_KEY = 'bagishik_bootstrap_cache_v1';
     setBootstrapping(true);
     setBootstrapError(null);
     try {
       const [bootRes, meRes] = await Promise.all([
         apiFetch<BootstrapPayload>('/api/bootstrap'),
-        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me'),
+        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me').catch(() => ({
+          user: null as AppUser | null,
+          blockedMessage: undefined,
+        })),
       ]);
       setBootstrap(bootRes);
+      try {
+        localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(bootRes));
+      } catch {
+        // ignore quota errors
+      }
       setCurrentUser(meRes.user);
       if (meRes.blockedMessage) {
         setBlockedNotice(meRes.blockedMessage);
       }
     } catch (err: unknown) {
-      setBootstrapError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।'
-      );
+      let restored = false;
+      try {
+        const cachedRaw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as BootstrapPayload;
+          if (cached?.globalSettings && Array.isArray(cached?.unions)) {
+            setBootstrap(cached);
+            restored = true;
+          }
+        }
+      } catch {
+        // ignore corrupt cache
+      }
+      if (!restored) {
+        setBootstrapError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।'
+        );
+      }
     } finally {
       setBootstrapping(false);
     }

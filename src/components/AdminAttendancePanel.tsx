@@ -20,7 +20,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import type {

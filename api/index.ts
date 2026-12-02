@@ -19,18 +19,35 @@ export default async function handler(req: Request, res: Response): Promise<void
     // keep original req.url if URL parsing fails
   }
 
-  await store.ensureReady();
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    };
-    res.once('finish', done);
-    res.once('close', done);
-    app(req, res);
-  });
-  await store.flushSync();
+  try {
+    const pathOnly = (req.url || '').split('?')[0];
+    const isLightweightRoute =
+      pathOnly === '/api/bootstrap' ||
+      pathOnly === '/api/auth/me' ||
+      pathOnly === '/api/main-admin/status';
+
+    if (!isLightweightRoute) {
+      await store.ensureReady();
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      res.once('finish', done);
+      res.once('close', done);
+      app(req, res);
+    });
+    await store.flushSync();
+  } catch (err: unknown) {
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'সার্ভার অনুরোধ প্রক্রিয়াকরণে সমস্যা হয়েছে।',
+      });
+    }
+  }
 }

@@ -354,6 +354,89 @@ class BagishikStore {
     return this.supabase !== null;
   }
 
+  private lastBootstrapAt = 0;
+  private activeBootstrapPromise: Promise<void> | null = null;
+
+  public async ensureBootstrapReady(): Promise<void> {
+    if (!this.supabase) return;
+    if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
+    if (this.lastBootstrapAt > 0 && Date.now() - this.lastBootstrapAt < 4_000) return;
+
+    if (this.activeBootstrapPromise) {
+      await this.activeBootstrapPromise;
+      return;
+    }
+
+    const runBootstrapQuery = async () => {
+      const client = this.supabase!;
+      const [settingsRes, unionsRes] = await Promise.all([
+        client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+        client
+          .from('unions')
+          .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+          .order('serial_no', { ascending: true }),
+      ]);
+
+      if (unionsRes.error) {
+        this.lastSyncError = unionsRes.error.message;
+        return;
+      }
+
+      const gsRow = settingsRes.data as Record<string, unknown> | null;
+      const base = createInitialState();
+      if (gsRow) {
+        this.state.mainAdminPasscodeHash =
+          (gsRow.main_admin_passcode_hash as string | null) ?? this.state.mainAdminPasscodeHash;
+        this.state.globalSettings = {
+          appName: String(gsRow.app_name || base.globalSettings.appName),
+          appLogoUrl: String(gsRow.app_logo_url || base.globalSettings.appLogoUrl),
+          adminWhatsapp: String(gsRow.admin_whatsapp || base.globalSettings.adminWhatsapp),
+          developer: {
+            name: String(gsRow.developer_name || base.globalSettings.developer.name),
+            role: String(gsRow.developer_role || base.globalSettings.developer.role),
+            photoUrl: String(gsRow.developer_photo_url || base.globalSettings.developer.photoUrl),
+            facebook: String(gsRow.developer_facebook || base.globalSettings.developer.facebook),
+            whatsapp: String(gsRow.developer_whatsapp || base.globalSettings.developer.whatsapp),
+            telegram: String(gsRow.developer_telegram || base.globalSettings.developer.telegram),
+            linkedin: String(gsRow.developer_linkedin || base.globalSettings.developer.linkedin),
+            twitter: String(gsRow.developer_twitter || base.globalSettings.developer.twitter),
+            portfolio: String(gsRow.developer_portfolio || base.globalSettings.developer.portfolio),
+          },
+        };
+      }
+
+      const remoteUnions = unionsRes.data || [];
+      if (remoteUnions.length === 13) {
+        this.state.unions = remoteUnions.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || this.state.globalSettings.appLogoUrl || base.globalSettings.appLogoUrl),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        }));
+      }
+      this.lastBootstrapAt = Date.now();
+    };
+
+    const withTimeout = Promise.race([
+      runBootstrapQuery(),
+      new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+    ]);
+
+    this.activeBootstrapPromise = withTimeout
+      .catch(() => {
+        // preserve existing in-memory cache on transient errors
+      })
+      .finally(() => {
+        this.activeBootstrapPromise = null;
+      });
+    await this.activeBootstrapPromise;
+  }
+
   public async ensureReady(): Promise<void> {
     await this.refreshFromSupabase(false);
   }
@@ -371,10 +454,12 @@ class BagishikStore {
       return;
     }
 
-    this.activePullPromise = this.initSupabase()
-      .then(() => {
+    this.activePullPromise = Promise.race([
+      this.initSupabase().then(() => {
         this.lastHydratedAt = Date.now();
-      })
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, 8_000)),
+    ])
       .catch(() => {
         // preserve existing in-memory cache on transient errors
       })

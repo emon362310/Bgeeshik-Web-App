@@ -200,7 +200,7 @@ export function createApiApp(): Express {
   // --------------------------------------------------------------------------
 
   app.get('/api/bootstrap', async (_req, res) => {
-    await store.ensureReady();
+    await store.ensureBootstrapReady();
     res.json(store.getPublicBootstrap());
   });
 
@@ -1134,7 +1134,7 @@ export function createApiApp(): Express {
   // --------------------------------------------------------------------------
 
   app.get('/api/main-admin/status', async (req, res) => {
-    await store.ensureReady();
+    await store.ensureBootstrapReady();
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
     const claimed = Boolean(envPasscode) || Boolean(state.mainAdminPasscodeHash);
@@ -2661,6 +2661,14 @@ export function createApiApp(): Express {
     state.attendanceRecords.splice(idx, 1);
     store.persist();
     res.json({ ok: true });
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'সার্ভারে একটি অপ্রত্যাশিত ত্রুটি ঘটেছে।',
+      });
+    }
   });
 
   return app;
