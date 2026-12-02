@@ -28,10 +28,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
-import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
+import { NAV_SPRING } from '../lib/motionPresets.ts';
 import {
   type AppUser,
+  DEFAULT_LOGO_URL,
   HOME_FEATURE_ICONS,
+  UNION_LIST,
   type UnionDashboardPayload,
   type UnionSchool,
   type UnionTransaction,
@@ -42,6 +44,87 @@ import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx'
 import { HomeFeatureModal, type HomeFeatureModalType } from './HomeFeatureModals.tsx';
 
 type BottomTab = 'home' | 'members' | 'schools' | 'events' | 'finance' | 'admin';
+
+const DASHBOARD_CACHE_PREFIX = 'bagishik_dashboard_cache_v1_';
+
+function createEmptyDashboard(user: AppUser): UnionDashboardPayload {
+  const matched = UNION_LIST.find((u) => u.id === user.unionId);
+  return {
+    union: {
+      id: user.unionId,
+      serialNo: matched?.serialNo || 1,
+      name: matched?.name || 'বাগীশিক ইউনিয়ন',
+      logoUrl: DEFAULT_LOGO_URL,
+      contactFacebook: '',
+      contactWhatsapp: '',
+      contactEmergency: '',
+      isClaimed: true,
+      isBlocked: false,
+    },
+    globalSettings: {
+      appName: 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)',
+      appLogoUrl: DEFAULT_LOGO_URL,
+      adminWhatsapp: '',
+      developer: {
+        name: '',
+        role: '',
+        photoUrl: '',
+        facebook: '',
+        whatsapp: '',
+        telegram: '',
+        linkedin: '',
+        twitter: '',
+        portfolio: '',
+      },
+    },
+    sliderImages: [],
+    committeeDirectors: [],
+    policies: [],
+    birthdayCards: [],
+    gallery: [],
+    monthlyFees: [],
+    meetings: [],
+    members: [],
+    schools: [],
+    students: [],
+    events: [],
+    transactions: [],
+    unionUsers: [],
+  };
+}
+
+function readDashboardCache(unionId: string): UnionDashboardPayload | null {
+  try {
+    const raw = localStorage.getItem(`${DASHBOARD_CACHE_PREFIX}${unionId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UnionDashboardPayload;
+    if (parsed?.union?.id && Array.isArray(parsed?.schools)) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function saveDashboardCache(unionId: string, payload: UnionDashboardPayload) {
+  const key = `${DASHBOARD_CACHE_PREFIX}${unionId}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // Quota fallback: keep data without heavy inline base64 photos
+    try {
+      const compact: UnionDashboardPayload = {
+        ...payload,
+        gallery: [],
+        events: payload.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
+      };
+      localStorage.setItem(key, JSON.stringify(compact));
+    } catch {
+      // ignore if still over quota
+    }
+  }
+}
 
 interface UnionWorkspaceProps {
   user: AppUser;
@@ -58,8 +141,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   onLogout,
   onToast,
 }) => {
-  const [data, setData] = useState<UnionDashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<UnionDashboardPayload>(
+    () => readDashboardCache(user.unionId) || createEmptyDashboard(user)
+  );
   const [activeTab, setActiveTab] = useState<BottomTab>('home');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPage, setDrawerPage] = useState<DrawerPageType>(null);
@@ -125,6 +209,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   } | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+  const [deletingSchoolId, setDeletingSchoolId] = useState<string | null>(null);
 
   const canEdit = user.role === 'union_admin' || user.role === 'sub_admin';
 
@@ -132,19 +217,19 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     try {
       const res = await apiFetch<UnionDashboardPayload>('/api/union/dashboard');
       setData(res);
+      saveDashboardCache(user.unionId, res);
       if (selectedSchool) {
         const refreshed = res.schools.find((s) => s.id === selectedSchool.id) || null;
         setSelectedSchool(refreshed);
       }
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড করা যায়নি।');
-    } finally {
-      setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDashboard();
+    setData(readDashboardCache(user.unionId) || createEmptyDashboard(user));
+    void fetchDashboard();
   }, [user.unionId]);
 
   // 3.5-second auto image slider
@@ -181,19 +266,6 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [eventGallery]);
-
-  if (loading || !data) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F2FAFA] dark:bg-[#0B1316]">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-full border-4 border-[#13B4BC] border-t-transparent animate-spin" />
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-            ইউনিয়ন ড্যাশবোর্ড লোড হচ্ছে...
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   const { union, sliderImages, members, schools, students, events, transactions, meetings, monthlyFees, unionUsers } =
     data;
@@ -315,13 +387,26 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   };
 
   const handleDeleteSchool = async (id: string) => {
+    if (deletingSchoolId) return;
+    setDeletingSchoolId(id);
     try {
       await apiFetch(`/api/union/schools/${id}`, { method: 'DELETE' });
       if (selectedSchool?.id === id) setSelectedSchool(null);
+      setData((prev) => {
+        const next: UnionDashboardPayload = {
+          ...prev,
+          schools: prev.schools.filter((s) => s.id !== id),
+          students: prev.students.filter((st) => st.schoolId !== id),
+        };
+        saveDashboardCache(user.unionId, next);
+        return next;
+      });
       onToast('success', 'স্কুল ও তার শিক্ষার্থী তালিকা মুছে ফেলা হয়েছে।');
       await fetchDashboard();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    } finally {
+      setDeletingSchoolId(null);
     }
   };
 
@@ -538,7 +623,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   return (
     <div className="min-h-screen bg-[#DDF0F2] dark:bg-[#081215] text-[#0D2329] dark:text-[#EDF7F7] pb-24">
       {/* Sticky Compact Top Header */}
-      <header className="sticky top-0 z-30 h-14 bg-gradient-to-r from-[#087A82] via-[#0D919A] to-[#13B4BC] text-white backdrop-blur-md border-b border-white/15 px-3 sm:px-6 shadow-md shadow-teal-900/15">
+      <header className="sticky top-0 z-30 h-14 bg-gradient-to-r from-[#087A82] via-[#0D919A] to-[#13B4BC] text-white border-b border-white/15 px-3 sm:px-6 shadow-md shadow-teal-900/15">
         <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-4">
           {/* Left: Union Logo + Union Name */}
           <div className="flex items-center gap-2.5 min-w-0">
@@ -574,18 +659,15 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
 
       {/* Main Content Container */}
       <main className="max-w-6xl mx-auto px-3.5 sm:px-6 pt-4 sm:pt-6">
-        <AnimatePresence mode="wait">
           {/* ==============================================================
               1. HOME TAB
              ============================================================== */}
           {activeTab === 'home' && (
             <motion.div
               key="tab-home"
-              variants={VIEW_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={VIEW_TRANSITION}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-6"
             >
               {/* Global 2-Second Auto-Advancing Thumbnail Image Slider */}
@@ -796,11 +878,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'members' && (
             <motion.div
               key="tab-members"
-              variants={VIEW_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={VIEW_TRANSITION}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-5"
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -959,22 +1039,17 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'schools' && (
             <motion.div
               key="tab-schools"
-              variants={VIEW_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={VIEW_TRANSITION}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-5"
             >
-              <AnimatePresence mode="wait">
               {!selectedSchool ? (
                 <motion.div
                   key="school-list-view"
-                  variants={VIEW_VARIANTS}
-                  initial="initial"
-                  animate="animate"
-                  exit="exit"
-                  transition={VIEW_TRANSITION}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-5"
                 >
                   <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1089,8 +1164,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                               {canEdit && (
                                 <button
                                   type="button"
+                                  disabled={deletingSchoolId === sc.id}
                                   onClick={() => handleDeleteSchool(sc.id)}
-                                  className="min-h-[38px] min-w-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 flex items-center justify-center cursor-pointer"
+                                  className="min-h-[38px] min-w-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 disabled:opacity-50 flex items-center justify-center cursor-pointer"
                                   aria-label="স্কুল ডিলিট"
                                 >
                                   <Trash2 className="w-4 h-4" />
@@ -1115,11 +1191,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                 /* STUDENT INFORMATION PAGE FOR SELECTED SCHOOL */
                 <motion.div
                   key={`school-detail-${selectedSchool.id}`}
-                  variants={VIEW_VARIANTS}
-                  initial="initial"
-                  animate="animate"
-                  exit="exit"
-                  transition={VIEW_TRANSITION}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-5"
                 >
                   <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1271,7 +1345,6 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                   })()}
                 </motion.div>
               )}
-              </AnimatePresence>
             </motion.div>
           )}
 
@@ -1281,11 +1354,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'events' && (
             <motion.div
               key="tab-events"
-              variants={VIEW_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={VIEW_TRANSITION}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-5"
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1564,7 +1635,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                                         }`}
                                       />
                                       {isFourthWithMore && (
-                                        <div className="absolute inset-0 bg-slate-950/55 hover:bg-slate-950/65 transition-colors flex flex-col items-center justify-center text-white backdrop-blur-[1px]">
+                                        <div className="absolute inset-0 bg-slate-950/60 hover:bg-slate-950/70 transition-colors flex flex-col items-center justify-center text-white">
                                           <span className="text-3xl sm:text-4xl font-bold tracking-tight drop-shadow-md">
                                             +{remainingPhotos}
                                           </span>
@@ -1685,11 +1756,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
             return (
               <motion.div
                 key="tab-finance"
-                variants={VIEW_VARIANTS}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                transition={VIEW_TRANSITION}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                 className="space-y-6"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2437,11 +2506,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {activeTab === 'admin' && canEdit && (
             <motion.div
               key="tab-admin"
-              variants={VIEW_VARIANTS}
-              initial="initial"
-              animate="animate"
-              exit="exit"
-              transition={VIEW_TRANSITION}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-5"
             >
               <div>
@@ -2538,7 +2605,6 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
       </main>
 
       {/* Elevated Animated Floating Bottom Navigation Bar */}
@@ -2549,7 +2615,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
         <div
           className={`grid ${
             navItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
-          } items-center bg-[#D6EFF2]/95 dark:bg-[#102329]/95 backdrop-blur-xl border border-[#7ACCD7] dark:border-teal-800/70 rounded-2xl shadow-xl shadow-teal-950/15 dark:shadow-black/50 p-1.5`}
+          } items-center bg-[#D6EFF2]/[0.98] dark:bg-[#102329]/[0.98] border border-[#7ACCD7] dark:border-teal-800/70 rounded-2xl shadow-xl shadow-teal-950/15 dark:shadow-black/50 p-1.5`}
         >
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
@@ -2638,7 +2704,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[90] bg-slate-950/92 backdrop-blur-md flex flex-col"
+            className="fixed inset-0 z-[90] bg-slate-950/95 flex flex-col"
             onClick={() => setEventGallery(null)}
           >
             {/* Top Bar */}

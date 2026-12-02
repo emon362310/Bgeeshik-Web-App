@@ -275,6 +275,7 @@ class BagishikStore {
   private lastSyncError: string | null = null;
   private lastHydratedAt = 0;
   private activePullPromise: Promise<void> | null = null;
+  private activeOverviewPromise: Promise<Record<string, unknown>> | null = null;
   private pendingSync: Promise<unknown> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
 
@@ -435,6 +436,311 @@ class BagishikStore {
         this.activeBootstrapPromise = null;
       });
     await this.activeBootstrapPromise;
+  }
+
+  private unionHydrateTimestamps = new Map<string, number>();
+  private activeUnionHydrates = new Map<string, Promise<void>>();
+
+  public async ensureUnionReady(unionId: string): Promise<void> {
+    if (!this.supabase) return;
+    if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
+    const prevAt = this.unionHydrateTimestamps.get(unionId) || 0;
+    if (prevAt > 0 && Date.now() - prevAt < 4_000) return;
+
+    const inflight = this.activeUnionHydrates.get(unionId);
+    if (inflight) {
+      await inflight;
+      return;
+    }
+
+    const runUnionQuery = async () => {
+      const client = this.supabase!;
+      const [
+        settingsRes,
+        slidersRes,
+        directorsRes,
+        unionRes,
+        usersRes,
+        policiesRes,
+        birthdaysRes,
+        galleryRes,
+        feesRes,
+        meetingsRes,
+        membersRes,
+        schoolsRes,
+        studentsRes,
+        eventsRes,
+        txsRes,
+      ] = await Promise.all([
+        client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+        client.from('slider_images').select('*').order('sort_order', { ascending: true }),
+        client.from('committee_directors').select('*').order('sort_order', { ascending: true }),
+        client.from('unions').select('*').eq('id', unionId).maybeSingle(),
+        client.from('users').select('*').eq('union_id', unionId),
+        client.from('union_policies').select('*').eq('union_id', unionId),
+        client.from('union_birthday_cards').select('*').eq('union_id', unionId),
+        client.from('union_gallery').select('*').eq('union_id', unionId),
+        client.from('union_monthly_fees').select('*').eq('union_id', unionId),
+        client.from('union_meetings').select('*').eq('union_id', unionId),
+        client.from('union_members').select('*').eq('union_id', unionId),
+        client.from('union_schools').select('*').eq('union_id', unionId),
+        client.from('school_students').select('*').eq('union_id', unionId),
+        client.from('union_events').select('*').eq('union_id', unionId),
+        client.from('union_transactions').select('*').eq('union_id', unionId),
+      ]);
+
+      if (unionRes.error) {
+        this.lastSyncError = unionRes.error.message;
+        return;
+      }
+
+      const base = createInitialState();
+      const gsRow = settingsRes.data as Record<string, unknown> | null;
+      if (gsRow) {
+        this.state.mainAdminPasscodeHash =
+          (gsRow.main_admin_passcode_hash as string | null) ?? this.state.mainAdminPasscodeHash;
+        this.state.globalSettings = {
+          appName: String(gsRow.app_name || base.globalSettings.appName),
+          appLogoUrl: String(gsRow.app_logo_url || base.globalSettings.appLogoUrl),
+          adminWhatsapp: String(gsRow.admin_whatsapp || base.globalSettings.adminWhatsapp),
+          developer: {
+            name: String(gsRow.developer_name || base.globalSettings.developer.name),
+            role: String(gsRow.developer_role || base.globalSettings.developer.role),
+            photoUrl: String(gsRow.developer_photo_url || base.globalSettings.developer.photoUrl),
+            facebook: String(gsRow.developer_facebook || base.globalSettings.developer.facebook),
+            whatsapp: String(gsRow.developer_whatsapp || base.globalSettings.developer.whatsapp),
+            telegram: String(gsRow.developer_telegram || base.globalSettings.developer.telegram),
+            linkedin: String(gsRow.developer_linkedin || base.globalSettings.developer.linkedin),
+            twitter: String(gsRow.developer_twitter || base.globalSettings.developer.twitter),
+            portfolio: String(gsRow.developer_portfolio || base.globalSettings.developer.portfolio),
+          },
+        };
+      }
+
+      if ((slidersRes.data || []).length > 0) {
+        this.state.sliderImages = (slidersRes.data || []).map((sl: Record<string, unknown>) => ({
+          id: String(sl.id),
+          imageUrl: String(sl.image_url || ''),
+          caption: String(sl.caption || ''),
+          createdAt: String(sl.created_at || new Date().toISOString()),
+        }));
+      }
+
+      if ((directorsRes.data || []).length > 0) {
+        this.state.committeeDirectors = (directorsRes.data || []).map((d: Record<string, unknown>) => ({
+          id: String(d.id),
+          name: String(d.name || ''),
+          role: String(d.role || ''),
+          photoUrl: String(d.photo_url || ''),
+          whatsapp: String(d.whatsapp || ''),
+        }));
+      }
+
+      const uRow = unionRes.data as Record<string, unknown> | null;
+      if (uRow) {
+        const mappedUnion: UnionInfo = {
+          id: String(uRow.id),
+          serialNo: Number(uRow.serial_no || 1),
+          name: String(uRow.name || ''),
+          logoUrl: String(uRow.logo_url || this.state.globalSettings.appLogoUrl),
+          contactFacebook: String(uRow.contact_facebook || ''),
+          contactWhatsapp: String(uRow.contact_whatsapp || ''),
+          contactEmergency: String(uRow.contact_emergency || ''),
+          isClaimed: Boolean(uRow.is_claimed),
+          isBlocked: Boolean(uRow.is_blocked),
+        };
+        const uIdx = this.state.unions.findIndex((u) => u.id === unionId);
+        if (uIdx >= 0) this.state.unions[uIdx] = mappedUnion;
+      }
+
+      const mergeByUnion = <T extends { unionId: string }>(arr: T[], incoming: T[]): T[] => [
+        ...arr.filter((item) => item.unionId !== unionId),
+        ...incoming,
+      ];
+
+      if (!usersRes.error && usersRes.data) {
+        this.state.users = mergeByUnion(
+          this.state.users,
+          usersRes.data.map((u: Record<string, unknown>) => ({
+            id: String(u.id),
+            unionId: String(u.union_id),
+            name: String(u.name || ''),
+            designation: String(u.designation || ''),
+            phone: String(u.phone || ''),
+            photoUrl: String(u.photo_url || ''),
+            passwordHash: String(u.password_hash || ''),
+            encryptedCredential: String(u.encrypted_credential || ''),
+            role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
+            isBlocked: Boolean(u.is_blocked),
+            createdAt: String(u.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!policiesRes.error && policiesRes.data) {
+        this.state.policies = mergeByUnion(
+          this.state.policies,
+          policiesRes.data.map((p: Record<string, unknown>) => ({
+            id: String(p.id),
+            unionId: String(p.union_id),
+            stepNumber: Number(p.step_number || 1),
+            title: String(p.title || ''),
+            description: String(p.description || ''),
+          }))
+        );
+      }
+      if (!birthdaysRes.error && birthdaysRes.data) {
+        this.state.birthdayCards = mergeByUnion(
+          this.state.birthdayCards,
+          birthdaysRes.data.map((c: Record<string, unknown>) => ({
+            id: String(c.id),
+            unionId: String(c.union_id),
+            personName: String(c.person_name || ''),
+            designation: String(c.designation || ''),
+            greetingText: String(c.greeting_text || ''),
+            photoUrl: String(c.photo_url || ''),
+            createdAt: String(c.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!galleryRes.error && galleryRes.data) {
+        this.state.gallery = mergeByUnion(
+          this.state.gallery,
+          galleryRes.data.map((g: Record<string, unknown>) => ({
+            id: String(g.id),
+            unionId: String(g.union_id),
+            imageUrl: String(g.image_url || ''),
+            caption: String(g.caption || ''),
+            createdAt: String(g.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!feesRes.error && feesRes.data) {
+        this.state.monthlyFees = mergeByUnion(
+          this.state.monthlyFees,
+          feesRes.data.map((f: Record<string, unknown>) => ({
+            id: String(f.id),
+            unionId: String(f.union_id),
+            memberName: String(f.member_name || ''),
+            phone: String(f.phone || ''),
+            monthName: String(f.month_name || ''),
+            year: Number(f.year || new Date().getFullYear()),
+            amount: Number(f.amount || 0),
+            status: (f.status as 'paid' | 'due') || 'due',
+            updatedAt: String(f.updated_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!meetingsRes.error && meetingsRes.data) {
+        this.state.meetings = mergeByUnion(
+          this.state.meetings,
+          meetingsRes.data.map((m: Record<string, unknown>) => ({
+            id: String(m.id),
+            unionId: String(m.union_id),
+            title: String(m.title || ''),
+            scheduleType: (m.schedule_type as 'meeting' | 'event') || 'meeting',
+            meetingDate: String(m.meeting_date || ''),
+            meetingTime: String(m.meeting_time || ''),
+            venue: String(m.venue || ''),
+            agenda: String(m.agenda || ''),
+            isCompleted: Boolean(m.is_completed),
+            createdAt: String(m.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!membersRes.error && membersRes.data) {
+        this.state.members = mergeByUnion(
+          this.state.members,
+          membersRes.data.map((m: Record<string, unknown>) => ({
+            id: String(m.id),
+            unionId: String(m.union_id),
+            name: String(m.name || ''),
+            designation: String(m.designation || ''),
+            bloodGroup: String(m.blood_group || 'O+'),
+            phone: String(m.phone || ''),
+            photoUrl: String(m.photo_url || ''),
+            createdAt: String(m.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!schoolsRes.error && schoolsRes.data) {
+        this.state.schools = mergeByUnion(
+          this.state.schools,
+          schoolsRes.data.map((sc: Record<string, unknown>) => ({
+            id: String(sc.id),
+            unionId: String(sc.union_id),
+            schoolName: String(sc.school_name || ''),
+            teacherOne: String(sc.teacher_one || ''),
+            teacherTwo: String(sc.teacher_two || ''),
+            address: String(sc.address || ''),
+            createdAt: String(sc.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!studentsRes.error && studentsRes.data) {
+        this.state.students = mergeByUnion(
+          this.state.students,
+          studentsRes.data.map((st: Record<string, unknown>) => ({
+            id: String(st.id),
+            unionId: String(st.union_id),
+            schoolId: String(st.school_id),
+            name: String(st.name || ''),
+            className: String(st.class_name || ''),
+            guardianPhone: String(st.guardian_phone || ''),
+            photoUrl: String(st.photo_url || ''),
+            createdAt: String(st.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!eventsRes.error && eventsRes.data) {
+        this.state.events = mergeByUnion(
+          this.state.events,
+          eventsRes.data.map((ev: Record<string, unknown>) => ({
+            id: String(ev.id),
+            unionId: String(ev.union_id),
+            title: String(ev.title || ''),
+            description: String(ev.description || ''),
+            eventDate: String(ev.event_date || ''),
+            photos: Array.isArray(ev.photos) ? (ev.photos as string[]) : [],
+            isCompleted: ev.is_completed !== undefined ? Boolean(ev.is_completed) : true,
+            createdAt: String(ev.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+      if (!txsRes.error && txsRes.data) {
+        this.state.transactions = mergeByUnion(
+          this.state.transactions,
+          txsRes.data.map((tx: Record<string, unknown>) => ({
+            id: String(tx.id),
+            unionId: String(tx.union_id),
+            eventId: tx.event_id ? String(tx.event_id) : null,
+            batchId: tx.batch_id ? String(tx.batch_id) : null,
+            txType: (tx.tx_type as 'income' | 'expense') || 'income',
+            category:
+              (tx.category as 'event' | 'donation' | 'monthly_fee' | 'other') || 'other',
+            sourceOrPurpose: String(tx.source_or_purpose || ''),
+            remarks: String(tx.remarks || ''),
+            amount: Number(tx.amount || 0),
+            txDate: String(tx.tx_date || ''),
+            createdAt: String(tx.created_at || new Date().toISOString()),
+          }))
+        );
+      }
+
+      this.unionHydrateTimestamps.set(unionId, Date.now());
+    };
+
+    const p = Promise.race([
+      runUnionQuery(),
+      new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+    ])
+      .catch(() => {
+        // preserve cache on transient errors
+      })
+      .finally(() => {
+        this.activeUnionHydrates.delete(unionId);
+      });
+    this.activeUnionHydrates.set(unionId, p);
+    await p;
   }
 
   public async ensureReady(): Promise<void> {
@@ -877,22 +1183,121 @@ class BagishikStore {
     });
   }
 
-  // Pull fresh teachers, approvals, sessions & attendance records from shared Supabase DB
-  public async pullAttendanceFromSupabase(): Promise<void> {
+  // Pull fresh teachers, approvals, unions & schools (for Teacher Approvals page — skips all heavy tables)
+  public async pullAttendanceTeachersReady(): Promise<void> {
     if (!this.supabase) return;
-    try {
-      const [teachersRes, approvalsRes, sessionsRes, recordsRes] = await Promise.all([
-        this.supabase.from('attendance_teachers').select('*'),
-        this.supabase.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
-        this.supabase.from('attendance_sessions').select('*'),
-        this.supabase.from('attendance_records').select('*'),
+    await this.flushSync();
+    const run = async () => {
+      const client = this.supabase!;
+      const [unionsRes, schoolsRes, teachersRes, approvalsRes] = await Promise.all([
+        client.from('unions').select('*').order('serial_no', { ascending: true }),
+        client.from('union_schools').select('id, union_id, school_name, teacher_one, teacher_two, address, created_at'),
+        client.from('attendance_teachers').select('*'),
+        client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
       ]);
-      let changed = false;
+      if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
+        const defaultLogo = this.state.globalSettings.appLogoUrl;
+        this.state.unions = unionsRes.data.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || defaultLogo),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        }));
+      }
+      if (!schoolsRes.error && Array.isArray(schoolsRes.data)) {
+        this.state.schools = schoolsRes.data.map((sc: Record<string, unknown>) => ({
+          id: String(sc.id),
+          unionId: String(sc.union_id),
+          schoolName: String(sc.school_name || ''),
+          teacherOne: String(sc.teacher_one || ''),
+          teacherTwo: String(sc.teacher_two || ''),
+          address: String(sc.address || ''),
+          createdAt: String(sc.created_at || new Date().toISOString()),
+        }));
+      }
       const teacherRows = !teachersRes.error && Array.isArray(teachersRes.data) ? teachersRes.data : [];
       const approvalRows = !approvalsRes.error && Array.isArray(approvalsRes.data) ? approvalsRes.data : [];
       if (!teachersRes.error && Array.isArray(teachersRes.data)) {
         this.state.attendanceTeachers = this.mapSupabaseTeachers(teacherRows, approvalRows);
-        changed = true;
+      }
+    };
+    await Promise.race([
+      run(),
+      new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+    ]).catch(() => {
+      // preserve in-memory cache on transient failure
+    });
+  }
+
+  // Pull fresh teachers, schools, lightweight students & attendance records (skips base64 photos & unrelated tables)
+  public async pullAttendanceFromSupabase(): Promise<void> {
+    if (!this.supabase) return;
+    await this.flushSync();
+    const run = async () => {
+      const client = this.supabase!;
+      const [unionsRes, schoolsRes, studentsRes, teachersRes, approvalsRes, sessionsRes, recordsRes] =
+        await Promise.all([
+          client.from('unions').select('*').order('serial_no', { ascending: true }),
+          client.from('union_schools').select('id, union_id, school_name, teacher_one, teacher_two, address, created_at'),
+          client.from('school_students').select('id, union_id, school_id, name, class_name, guardian_phone, created_at'),
+          client.from('attendance_teachers').select('id, union_id, school_id, full_name, display_name, phone_number, phone, designation, gender, blood_group, approval_status, is_blocked, approved_at, created_at'),
+          client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
+          client.from('attendance_sessions').select('*'),
+          client.from('attendance_records').select('*'),
+        ]);
+
+      if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
+        const defaultLogo = this.state.globalSettings.appLogoUrl;
+        this.state.unions = unionsRes.data.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || defaultLogo),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        }));
+      }
+      if (!schoolsRes.error && Array.isArray(schoolsRes.data)) {
+        this.state.schools = schoolsRes.data.map((sc: Record<string, unknown>) => ({
+          id: String(sc.id),
+          unionId: String(sc.union_id),
+          schoolName: String(sc.school_name || ''),
+          teacherOne: String(sc.teacher_one || ''),
+          teacherTwo: String(sc.teacher_two || ''),
+          address: String(sc.address || ''),
+          createdAt: String(sc.created_at || new Date().toISOString()),
+        }));
+      }
+      const studentHints: Array<{ id: string; unionId: string; schoolId: string; name: string; className: string; guardianPhone: string; photoUrl: string; createdAt: string }> =
+        !studentsRes.error && Array.isArray(studentsRes.data)
+          ? studentsRes.data.map((st: Record<string, unknown>) => ({
+              id: String(st.id),
+              unionId: String(st.union_id),
+              schoolId: String(st.school_id),
+              name: String(st.name || ''),
+              className: String(st.class_name || ''),
+              guardianPhone: String(st.guardian_phone || ''),
+              photoUrl: '',
+              createdAt: String(st.created_at || new Date().toISOString()),
+            }))
+          : this.state.students;
+
+      const teacherRows = !teachersRes.error && Array.isArray(teachersRes.data) ? teachersRes.data : [];
+      const approvalRows = !approvalsRes.error && Array.isArray(approvalsRes.data) ? approvalsRes.data : [];
+      if (!teachersRes.error && Array.isArray(teachersRes.data)) {
+        const existingPhotoById = new Map(this.state.attendanceTeachers.map((t) => [t.id, t.photoUrl]));
+        this.state.attendanceTeachers = this.mapSupabaseTeachers(teacherRows, approvalRows).map((t) => ({
+          ...t,
+          photoUrl: t.photoUrl || existingPhotoById.get(t.id) || '',
+        }));
       }
       if (!recordsRes.error && Array.isArray(recordsRes.data)) {
         const sessionRows = !sessionsRes.error && Array.isArray(sessionsRes.data) ? sessionsRes.data : [];
@@ -900,20 +1305,76 @@ class BagishikStore {
           recordsRes.data,
           sessionRows,
           teacherRows,
-          this.state.students.map((st) => ({
+          studentHints.map((st) => ({
             id: st.id,
             unionId: st.unionId,
             schoolId: st.schoolId,
           }))
         );
-        changed = true;
       }
-      if (changed) {
-        this.saveState();
+      // Keep student hints ready in memory if state had none (e.g. cold serverless instance)
+      if (!studentsRes.error && Array.isArray(studentsRes.data)) {
+        const existingPhotoByStudent = new Map(this.state.students.map((st) => [st.id, st.photoUrl]));
+        this.state.students = studentHints.map((st) => ({
+          ...st,
+          photoUrl: existingPhotoByStudent.get(st.id) || '',
+        }));
       }
-    } catch {
+    };
+    await Promise.race([
+      run(),
+      new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+    ]).catch(() => {
       // ignore if tables are not yet created
-    }
+    });
+  }
+
+  // Pull ONLY unions + users for Main Admin Users Directory
+  public async ensureUsersDirectoryReady(): Promise<void> {
+    if (!this.supabase) return;
+    await this.flushSync();
+    const run = async () => {
+      const client = this.supabase!;
+      const [unionsRes, usersRes] = await Promise.all([
+        client.from('unions').select('*').order('serial_no', { ascending: true }),
+        client.from('users').select('*'),
+      ]);
+      if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
+        const defaultLogo = this.state.globalSettings.appLogoUrl;
+        this.state.unions = unionsRes.data.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || defaultLogo),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        }));
+      }
+      if (!usersRes.error && Array.isArray(usersRes.data)) {
+        this.state.users = usersRes.data.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          unionId: String(u.union_id),
+          name: String(u.name || ''),
+          designation: String(u.designation || ''),
+          phone: String(u.phone || ''),
+          photoUrl: String(u.photo_url || ''),
+          passwordHash: String(u.password_hash || ''),
+          encryptedCredential: String(u.encrypted_credential || ''),
+          role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
+          isBlocked: Boolean(u.is_blocked),
+          createdAt: String(u.created_at || new Date().toISOString()),
+        }));
+      }
+    };
+    await Promise.race([
+      run(),
+      new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+    ]).catch(() => {
+      // keep cache
+    });
   }
 
   public async upsertAttendanceTeacherInSupabase(
@@ -1240,6 +1701,74 @@ class BagishikStore {
     if (!this.supabase) return { ok: true };
     const { error } = await this.supabase.from(table).delete().eq(column, value);
     if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  }
+
+  public async upsertSchoolInSupabase(school: UnionSchool): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('union_schools').upsert({
+      id: school.id,
+      union_id: school.unionId,
+      school_name: school.schoolName,
+      teacher_one: school.teacherOne,
+      teacher_two: school.teacherTwo || '',
+      address: school.address || '',
+      created_at: school.createdAt,
+    });
+    if (error) return { ok: false, error: error.message };
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
+  public async deleteSchoolInSupabase(schoolId: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const client = this.supabase;
+
+    // Collect student IDs belonging to this school so attendance_records are cleaned up safely
+    // even if foreign keys in a custom DB lack ON DELETE CASCADE
+    const localStudentIds = this.state.students
+      .filter((st) => st.schoolId === schoolId)
+      .map((st) => st.id);
+    const { data: remoteStudents } = await client
+      .from('school_students')
+      .select('id')
+      .eq('school_id', schoolId);
+    const studentIds = Array.from(
+      new Set([
+        ...localStudentIds,
+        ...(Array.isArray(remoteStudents) ? remoteStudents.map((r: { id: string }) => String(r.id)) : []),
+      ])
+    );
+
+    if (studentIds.length > 0) {
+      await client.from('attendance_records').delete().in('student_id', studentIds);
+    }
+    await client.from('attendance_sessions').delete().eq('school_id', schoolId);
+
+    const { data: remoteTeachers } = await client
+      .from('attendance_teachers')
+      .select('id')
+      .eq('school_id', schoolId);
+    const teacherIds = Array.isArray(remoteTeachers)
+      ? remoteTeachers.map((t: { id: string }) => String(t.id))
+      : [];
+    if (teacherIds.length > 0) {
+      await client.from('teacher_approvals').delete().in('teacher_id', teacherIds);
+    }
+    await client.from('attendance_teachers').delete().eq('school_id', schoolId);
+
+    const { error: stuErr } = await client.from('school_students').delete().eq('school_id', schoolId);
+    if (stuErr) {
+      return { ok: false, error: stuErr.message };
+    }
+
+    const { error: schErr } = await client.from('union_schools').delete().eq('id', schoolId);
+    if (schErr) {
+      return { ok: false, error: schErr.message };
+    }
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
     return { ok: true };
   }
 
@@ -1787,14 +2316,23 @@ class BagishikStore {
     };
   }
 
-  public computeUnionRankings(): UnionRankingEntry[] {
-    const rawEntries = this.state.unions.map((union) => {
-      const schools = this.state.schools.filter((s) => s.unionId === union.id);
-      const students = this.state.students.filter((s) => s.unionId === union.id);
-      const members = this.state.members.filter((m) => m.unionId === union.id);
-      const events = this.state.events.filter((e) => e.unionId === union.id && e.isCompleted);
-      const meetings = this.state.meetings.filter((m) => m.unionId === union.id && m.isCompleted);
-      const txs = this.state.transactions.filter((t) => t.unionId === union.id);
+  public computeUnionRankings(customLists?: {
+    unions: UnionInfo[];
+    schools: Array<{ unionId: string }>;
+    students: Array<{ unionId: string }>;
+    members: Array<{ unionId: string }>;
+    events: Array<{ unionId: string; isCompleted: boolean }>;
+    meetings: Array<{ unionId: string; isCompleted: boolean }>;
+    transactions: Array<{ unionId: string; txType: 'income' | 'expense'; amount: number }>;
+  }): UnionRankingEntry[] {
+    const src = customLists || this.state;
+    const rawEntries = src.unions.map((union) => {
+      const schools = src.schools.filter((s) => s.unionId === union.id);
+      const students = src.students.filter((s) => s.unionId === union.id);
+      const members = src.members.filter((m) => m.unionId === union.id);
+      const events = src.events.filter((e) => e.unionId === union.id && e.isCompleted);
+      const meetings = src.meetings.filter((m) => m.unionId === union.id && m.isCompleted);
+      const txs = src.transactions.filter((t) => t.unionId === union.id);
 
       const totalIncome = txs
         .filter((t) => t.txType === 'income')
@@ -1870,6 +2408,328 @@ class BagishikStore {
         reasonText,
       };
     });
+  }
+
+  public async getFastMainAdminOverview(): Promise<Record<string, unknown>> {
+    if (!this.supabase) {
+      const s = this.state;
+      const rankings = this.computeUnionRankings();
+      const totalIncome = s.transactions
+        .filter((t) => t.txType === 'income')
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+      const totalExpense = s.transactions
+        .filter((t) => t.txType === 'expense')
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+      const supabaseStorage = await this.getSupabaseStorageMetrics();
+      return {
+        globalSettings: s.globalSettings,
+        sliderImages: s.sliderImages,
+        committeeDirectors: s.committeeDirectors,
+        unions: s.unions,
+        rankings,
+        passwordResetRequests: s.passwordResetRequests,
+        supabaseStorage,
+        totals: {
+          unionsCount: s.unions.length,
+          claimedUnionsCount: s.unions.filter((u) => u.isClaimed).length,
+          totalSchools: s.schools.length,
+          totalStudents: s.students.length,
+          totalMembers: s.members.length,
+          totalEvents: s.events.length,
+          totalMeetings: s.meetings.length,
+          totalUsers: s.users.length,
+          totalIncome,
+          totalExpense,
+          totalBalance: totalIncome - totalExpense,
+          pendingResets: s.passwordResetRequests.filter((r) => r.status === 'pending').length,
+          pendingTeacherApprovals: s.attendanceTeachers.filter(
+            (t) => t.approvalStatus === 'pending'
+          ).length,
+          totalAttendanceTeachers: s.attendanceTeachers.length,
+          totalAttendanceRecords: s.attendanceRecords.length,
+        },
+      };
+    }
+
+    if (this.activeOverviewPromise) {
+      return this.activeOverviewPromise;
+    }
+
+    const fetchFast = async (): Promise<Record<string, unknown>> => {
+      await this.flushSync();
+      const client = this.supabase!;
+      const [
+        settingsRes,
+        unionsRes,
+        slidersRes,
+        directorsRes,
+        resetsRes,
+        usersRes,
+        schoolsRes,
+        studentsRes,
+        membersRes,
+        eventsRes,
+        meetingsRes,
+        txsRes,
+        attTeachersRes,
+        attRecordsCountRes,
+      ] = await Promise.all([
+        client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+        client.from('unions').select('*').order('serial_no', { ascending: true }),
+        client.from('slider_images').select('*').order('sort_order', { ascending: true }),
+        client.from('committee_directors').select('*').order('sort_order', { ascending: true }),
+        client.from('password_reset_requests').select('*'),
+        client.from('users').select('id'),
+        client.from('union_schools').select('id, union_id'),
+        client.from('school_students').select('id, union_id'),
+        client.from('union_members').select('id, union_id'),
+        client.from('union_events').select('id, union_id, is_completed'),
+        client.from('union_meetings').select('id, union_id, is_completed'),
+        client.from('union_transactions').select('union_id, tx_type, amount'),
+        client.from('attendance_teachers').select('id, approval_status'),
+        client.from('attendance_records').select('id', { count: 'exact', head: true }),
+      ]);
+
+      const base = createInitialState();
+      const gsRow = settingsRes.data as Record<string, unknown> | null;
+      if (gsRow) {
+        this.state.mainAdminPasscodeHash =
+          (gsRow.main_admin_passcode_hash as string | null) ?? this.state.mainAdminPasscodeHash;
+        this.state.globalSettings = {
+          appName: String(gsRow.app_name || base.globalSettings.appName),
+          appLogoUrl: String(gsRow.app_logo_url || base.globalSettings.appLogoUrl),
+          adminWhatsapp: String(gsRow.admin_whatsapp || base.globalSettings.adminWhatsapp),
+          developer: {
+            name: String(gsRow.developer_name || base.globalSettings.developer.name),
+            role: String(gsRow.developer_role || base.globalSettings.developer.role),
+            photoUrl: String(gsRow.developer_photo_url || base.globalSettings.developer.photoUrl),
+            facebook: String(gsRow.developer_facebook || base.globalSettings.developer.facebook),
+            whatsapp: String(gsRow.developer_whatsapp || base.globalSettings.developer.whatsapp),
+            telegram: String(gsRow.developer_telegram || base.globalSettings.developer.telegram),
+            linkedin: String(gsRow.developer_linkedin || base.globalSettings.developer.linkedin),
+            twitter: String(gsRow.developer_twitter || base.globalSettings.developer.twitter),
+            portfolio: String(gsRow.developer_portfolio || base.globalSettings.developer.portfolio),
+          },
+        };
+      }
+
+      if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
+        this.state.unions = unionsRes.data.map((u: Record<string, unknown>) => ({
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || this.state.globalSettings.appLogoUrl),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        }));
+      }
+
+      if (!slidersRes.error && Array.isArray(slidersRes.data) && slidersRes.data.length > 0) {
+        this.state.sliderImages = slidersRes.data.map((sl: Record<string, unknown>) => ({
+          id: String(sl.id),
+          imageUrl: String(sl.image_url || ''),
+          caption: String(sl.caption || ''),
+          createdAt: String(sl.created_at || new Date().toISOString()),
+        }));
+      }
+
+      if (!directorsRes.error && Array.isArray(directorsRes.data) && directorsRes.data.length > 0) {
+        this.state.committeeDirectors = directorsRes.data.map((d: Record<string, unknown>) => ({
+          id: String(d.id),
+          name: String(d.name || ''),
+          role: String(d.role || ''),
+          photoUrl: String(d.photo_url || ''),
+          whatsapp: String(d.whatsapp || ''),
+        }));
+      }
+
+      if (!resetsRes.error && Array.isArray(resetsRes.data)) {
+        this.state.passwordResetRequests = resetsRes.data.map((r: Record<string, unknown>) => ({
+          id: String(r.id),
+          userId: String(r.user_id),
+          unionId: String(r.union_id),
+          unionName: String(r.union_name || ''),
+          userName: String(r.user_name || ''),
+          phone: String(r.phone || ''),
+          uniqueCode: String(r.unique_code || ''),
+          status: (r.status as 'pending' | 'completed') || 'pending',
+          createdAt: String(r.created_at || new Date().toISOString()),
+          resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+        }));
+      }
+
+      const unions = this.state.unions;
+      const schools = !schoolsRes.error && Array.isArray(schoolsRes.data)
+        ? schoolsRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
+        : this.state.schools;
+      const students = !studentsRes.error && Array.isArray(studentsRes.data)
+        ? studentsRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
+        : this.state.students;
+      const members = !membersRes.error && Array.isArray(membersRes.data)
+        ? membersRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
+        : this.state.members;
+      const events = !eventsRes.error && Array.isArray(eventsRes.data)
+        ? eventsRes.data.map((r: Record<string, unknown>) => ({
+            unionId: String(r.union_id || ''),
+            isCompleted: r.is_completed !== undefined ? Boolean(r.is_completed) : true,
+          }))
+        : this.state.events;
+      const meetings = !meetingsRes.error && Array.isArray(meetingsRes.data)
+        ? meetingsRes.data.map((r: Record<string, unknown>) => ({
+            unionId: String(r.union_id || ''),
+            isCompleted: Boolean(r.is_completed),
+          }))
+        : this.state.meetings;
+      const txs = !txsRes.error && Array.isArray(txsRes.data)
+        ? txsRes.data.map((r: Record<string, unknown>) => ({
+            unionId: String(r.union_id || ''),
+            txType: r.tx_type === 'expense' ? ('expense' as const) : ('income' as const),
+            amount: Number(r.amount || 0),
+          }))
+        : this.state.transactions;
+      const usersCount = !usersRes.error && Array.isArray(usersRes.data)
+        ? usersRes.data.length
+        : this.state.users.length;
+      const attTeachersList = !attTeachersRes.error && Array.isArray(attTeachersRes.data)
+        ? attTeachersRes.data
+        : this.state.attendanceTeachers.map((t) => ({ approval_status: t.approvalStatus }));
+      const pendingTeacherApprovals = attTeachersList.filter(
+        (t: Record<string, unknown>) => String(t.approval_status || 'pending').toLowerCase() === 'pending'
+      ).length;
+      const attRecordsCount =
+        !attRecordsCountRes.error && typeof attRecordsCountRes.count === 'number'
+          ? attRecordsCountRes.count
+          : this.state.attendanceRecords.length;
+
+      const rankings = this.computeUnionRankings({
+        unions,
+        schools,
+        students,
+        members,
+        events,
+        meetings,
+        transactions: txs,
+      });
+
+      const totalIncome = txs
+        .filter((t) => t.txType === 'income')
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+      const totalExpense = txs
+        .filter((t) => t.txType === 'expense')
+        .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+      const quickTableCounts = [
+        { table: 'unions', label: 'ইউনিয়ন', rows: unions.length },
+        { table: 'users', label: 'ইউজার ও এডমিন', rows: usersCount },
+        { table: 'union_members', label: 'কমিটি সদস্য', rows: members.length },
+        { table: 'union_schools', label: 'গীতা স্কুল', rows: schools.length },
+        { table: 'school_students', label: 'শিক্ষার্থী', rows: students.length },
+        { table: 'union_events', label: 'ইভেন্ট', rows: events.length },
+        { table: 'union_transactions', label: 'আর্থিক লেনদেন', rows: txs.length },
+        { table: 'union_meetings', label: 'মিটিং সিডিউল', rows: meetings.length },
+        { table: 'password_reset_requests', label: 'রিসেট রিকোয়েস্ট', rows: this.state.passwordResetRequests.length },
+        { table: 'attendance_teachers', label: 'অ্যাটেনডেন্স শিক্ষক', rows: attTeachersList.length },
+        { table: 'attendance_records', label: 'উপস্থিতি রেকর্ড', rows: attRecordsCount },
+        { table: 'slider_images', label: 'স্লাইডার', rows: this.state.sliderImages.length },
+        { table: 'committee_directors', label: 'পরিচালনা কমিটি', rows: this.state.committeeDirectors.length },
+        { table: 'app_settings', label: 'অ্যাপ সেটিংস', rows: 1 },
+      ];
+
+      const totalRows = quickTableCounts.reduce((sum, item) => sum + item.rows, 0);
+      const dbUsedBytes = Math.max(
+        Buffer.byteLength(JSON.stringify(this.state), 'utf8'),
+        totalRows * 1024
+      );
+      const supabaseStorage: SupabaseStorageMetrics = {
+        connected: true,
+        tablesReady: !unionsRes.error && !usersRes.error,
+        lastSyncAt: this.lastSyncAt || new Date().toISOString(),
+        lastError: this.lastSyncError,
+        dbUsedBytes,
+        dbQuotaBytes: 500 * 1024 * 1024,
+        storageUsedBytes: 0,
+        storageQuotaBytes: 1024 * 1024 * 1024,
+        totalRows,
+        tableCounts: quickTableCounts,
+      };
+
+      return {
+        globalSettings: this.state.globalSettings,
+        sliderImages: this.state.sliderImages,
+        committeeDirectors: this.state.committeeDirectors,
+        unions,
+        rankings,
+        passwordResetRequests: this.state.passwordResetRequests,
+        supabaseStorage,
+        totals: {
+          unionsCount: unions.length,
+          claimedUnionsCount: unions.filter((u) => u.isClaimed).length,
+          totalSchools: schools.length,
+          totalStudents: students.length,
+          totalMembers: members.length,
+          totalEvents: events.length,
+          totalMeetings: meetings.length,
+          totalUsers: usersCount,
+          totalIncome,
+          totalExpense,
+          totalBalance: totalIncome - totalExpense,
+          pendingResets: this.state.passwordResetRequests.filter((r) => r.status === 'pending').length,
+          pendingTeacherApprovals,
+          totalAttendanceTeachers: attTeachersList.length,
+          totalAttendanceRecords: attRecordsCount,
+        },
+      };
+    };
+
+    const p = Promise.race([
+      fetchFast(),
+      new Promise<Record<string, unknown>>((resolve) =>
+        setTimeout(() => {
+          const s = this.state;
+          const totalIncome = s.transactions
+            .filter((t) => t.txType === 'income')
+            .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+          const totalExpense = s.transactions
+            .filter((t) => t.txType === 'expense')
+            .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+          resolve({
+            globalSettings: s.globalSettings,
+            sliderImages: s.sliderImages,
+            committeeDirectors: s.committeeDirectors,
+            unions: s.unions,
+            rankings: this.computeUnionRankings(),
+            passwordResetRequests: s.passwordResetRequests,
+            totals: {
+              unionsCount: s.unions.length,
+              claimedUnionsCount: s.unions.filter((u) => u.isClaimed).length,
+              totalSchools: s.schools.length,
+              totalStudents: s.students.length,
+              totalMembers: s.members.length,
+              totalEvents: s.events.length,
+              totalMeetings: s.meetings.length,
+              totalUsers: s.users.length,
+              totalIncome,
+              totalExpense,
+              totalBalance: totalIncome - totalExpense,
+              pendingResets: s.passwordResetRequests.filter((r) => r.status === 'pending').length,
+              pendingTeacherApprovals: s.attendanceTeachers.filter(
+                (t) => t.approvalStatus === 'pending'
+              ).length,
+              totalAttendanceTeachers: s.attendanceTeachers.length,
+              totalAttendanceRecords: s.attendanceRecords.length,
+            },
+          });
+        }, 6_000)
+      ),
+    ]).finally(() => {
+      this.activeOverviewPromise = null;
+    });
+
+    this.activeOverviewPromise = p;
+    return p;
   }
 }
 

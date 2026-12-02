@@ -36,15 +36,16 @@ import {
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, formatBdt, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
-import type {
-  CommitteeDirector,
-  GlobalSettings,
-  PasswordResetRequest,
-  SliderImage,
-  SupabaseStorageMetrics,
-  UnionDashboardPayload,
-  UnionInfo,
-  UnionRankingEntry,
+import {
+  DEFAULT_LOGO_URL,
+  type CommitteeDirector,
+  type GlobalSettings,
+  type PasswordResetRequest,
+  type SliderImage,
+  type SupabaseStorageMetrics,
+  type UnionDashboardPayload,
+  type UnionInfo,
+  type UnionRankingEntry,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
 import { AdminUnionInspector } from './AdminUnionInspector.tsx';
@@ -97,6 +98,106 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+const ADMIN_STATUS_CACHE_KEY = 'bagishik_admin_status_v1';
+const ADMIN_OVERVIEW_CACHE_KEY = 'bagishik_admin_overview_v1';
+const ADMIN_UNION_CACHE_PREFIX = 'bagishik_admin_union_v1_';
+
+interface CachedAdminStatus {
+  claimed: boolean;
+  authenticated: boolean;
+  supabaseConnected: boolean;
+}
+
+function readCachedAdminStatus(): CachedAdminStatus | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_STATUS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedAdminStatus;
+    if (typeof parsed?.claimed === 'boolean' && typeof parsed?.authenticated === 'boolean') {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeCachedAdminStatus(next: CachedAdminStatus) {
+  try {
+    localStorage.setItem(ADMIN_STATUS_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readCachedOverview(): OverviewPayload | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_OVERVIEW_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OverviewPayload;
+    if (parsed?.globalSettings && Array.isArray(parsed?.unions) && parsed?.totals) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeCachedOverview(payload: OverviewPayload | null) {
+  try {
+    if (!payload) {
+      localStorage.removeItem(ADMIN_OVERVIEW_CACHE_KEY);
+      return;
+    }
+    localStorage.setItem(ADMIN_OVERVIEW_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    if (!payload) return;
+    try {
+      const compact: OverviewPayload = {
+        ...payload,
+        sliderImages: payload.sliderImages.map((s) => ({
+          ...s,
+          imageUrl: s.imageUrl.startsWith('data:') ? '' : s.imageUrl,
+        })),
+      };
+      localStorage.setItem(ADMIN_OVERVIEW_CACHE_KEY, JSON.stringify(compact));
+    } catch {
+      // ignore if still over quota
+    }
+  }
+}
+
+function readCachedUnionDetail(id: string): UnionDashboardPayload | null {
+  try {
+    const raw = localStorage.getItem(`${ADMIN_UNION_CACHE_PREFIX}${id}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UnionDashboardPayload;
+    if (parsed?.union?.id) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeCachedUnionDetail(id: string, payload: UnionDashboardPayload) {
+  const key = `${ADMIN_UNION_CACHE_PREFIX}${id}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    try {
+      const compact: UnionDashboardPayload = {
+        ...payload,
+        gallery: [],
+        events: payload.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
+      };
+      localStorage.setItem(key, JSON.stringify(compact));
+    } catch {
+      // ignore
+    }
+  }
 }
 
 interface MainAdminPanelProps {
@@ -218,10 +319,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   onToggleTheme,
   onToast,
 }) => {
-  const [statusLoading, setStatusLoading] = useState(true);
-  const [claimed, setClaimed] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [supabaseConnected, setSupabaseConnected] = useState(false);
+  const [initialStatus] = useState<CachedAdminStatus | null>(() => readCachedAdminStatus());
+  const [claimed, setClaimed] = useState(() => initialStatus?.claimed ?? true);
+  const [authenticated, setAuthenticated] = useState(() => initialStatus?.authenticated ?? false);
+  const [supabaseConnected, setSupabaseConnected] = useState(
+    () => initialStatus?.supabaseConnected ?? false
+  );
 
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -229,7 +332,9 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
 
   const [section, setSection] = useState<AdminSection>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [overview, setOverview] = useState<OverviewPayload | null>(() =>
+    initialStatus?.authenticated ? readCachedOverview() : null
+  );
   const [searchQuery, setSearchQuery] = useState('');
 
   // Overview Chart states
@@ -238,7 +343,9 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
 
   // Union Inspector state
   const [selectedUnionId, setSelectedUnionId] = useState('union-01');
-  const [unionDetail, setUnionDetail] = useState<UnionDashboardPayload | null>(null);
+  const [unionDetail, setUnionDetail] = useState<UnionDashboardPayload | null>(() =>
+    readCachedUnionDetail('union-01')
+  );
 
   // Password Reset state
   const [newPasswords, setNewPasswords] = useState<Record<string, string>>({});
@@ -249,9 +356,11 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   const [slideCaption, setSlideCaption] = useState('');
 
   // Settings Form
-  const [appName, setAppName] = useState('');
-  const [appLogoUrl, setAppLogoUrl] = useState('');
-  const [adminWhatsapp, setAdminWhatsapp] = useState('');
+  const [appName, setAppName] = useState(() => overview?.globalSettings.appName || '');
+  const [appLogoUrl, setAppLogoUrl] = useState(() => overview?.globalSettings.appLogoUrl || '');
+  const [adminWhatsapp, setAdminWhatsapp] = useState(
+    () => overview?.globalSettings.adminWhatsapp || ''
+  );
 
   // Main Admin Password Change
   const [curAdminPass, setCurAdminPass] = useState('');
@@ -260,7 +369,9 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   const [changingAdminPass, setChangingAdminPass] = useState(false);
 
   // Developer & Directors Form
-  const [devForm, setDevForm] = useState<GlobalSettings['developer'] | null>(null);
+  const [devForm, setDevForm] = useState<GlobalSettings['developer'] | null>(
+    () => overview?.globalSettings.developer || null
+  );
   const [dirName, setDirName] = useState('');
   const [dirRole, setDirRole] = useState('');
   const [dirWhatsapp, setDirWhatsapp] = useState('');
@@ -290,10 +401,16 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       setClaimed(res.claimed);
       setAuthenticated(res.authenticated);
       setSupabaseConnected(res.supabaseConnected);
+      writeCachedAdminStatus({
+        claimed: res.claimed,
+        authenticated: res.authenticated,
+        supabaseConnected: res.supabaseConnected,
+      });
+      if (!res.authenticated) {
+        writeCachedOverview(null);
+      }
     } catch {
-      // ignore
-    } finally {
-      setStatusLoading(false);
+      // preserve cached status on transient offline error
     }
   };
 
@@ -301,21 +418,31 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     try {
       const res = await apiFetch<OverviewPayload>('/api/main-admin/overview');
       setOverview(res);
+      writeCachedOverview(res);
       setAppName(res.globalSettings.appName);
       setAppLogoUrl(res.globalSettings.appLogoUrl);
       setAdminWhatsapp(res.globalSettings.adminWhatsapp);
       setDevForm(res.globalSettings.developer);
     } catch (err: unknown) {
-      onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড হয়নি।');
+      if (!overview) {
+        onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড হয়নি।');
+      }
     }
   };
 
   const loadUnionDetail = async (id: string) => {
+    const cached = readCachedUnionDetail(id);
+    if (cached) {
+      setUnionDetail(cached);
+    }
     try {
       const res = await apiFetch<UnionDashboardPayload>(`/api/main-admin/unions/${id}`);
       setUnionDetail(res);
+      writeCachedUnionDetail(id, res);
     } catch {
-      setUnionDetail(null);
+      if (!cached) {
+        setUnionDetail(null);
+      }
     }
   };
 
@@ -329,22 +456,23 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   };
 
   useEffect(() => {
-    loadStatus();
+    void loadStatus();
   }, []);
 
   useEffect(() => {
     if (authenticated) {
-      loadOverview();
-      loadUnionDetail(selectedUnionId);
-      loadSupabaseSql();
+      void loadOverview();
     }
   }, [authenticated]);
 
   useEffect(() => {
-    if (authenticated && selectedUnionId) {
-      loadUnionDetail(selectedUnionId);
+    if (!authenticated) return;
+    if (section === 'unions' && selectedUnionId) {
+      void loadUnionDetail(selectedUnionId);
+    } else if (section === 'supabase' && !supabaseSql) {
+      void loadSupabaseSql();
     }
-  }, [selectedUnionId, authenticated]);
+  }, [section, selectedUnionId, authenticated]);
 
   const handleClaim = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -360,6 +488,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       });
       setAuthenticated(true);
       setClaimed(true);
+      writeCachedAdminStatus({ claimed: true, authenticated: true, supabaseConnected });
       onToast('success', 'মেইন এডমিন পাসওয়ার্ড সেটআপ সম্পন্ন হয়েছে!');
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'সেটআপ ব্যর্থ হয়েছে।');
@@ -377,6 +506,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
         body: JSON.stringify({ passcode }),
       });
       setAuthenticated(true);
+      writeCachedAdminStatus({ claimed: true, authenticated: true, supabaseConnected });
       onToast('success', 'মেইন এডমিন প্যানেলে স্বাগতম!');
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'পাসওয়ার্ড সঠিক নয়।');
@@ -386,9 +516,15 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
   };
 
   const handleLogout = async () => {
-    await apiFetch('/api/main-admin/logout', { method: 'POST' });
     setAuthenticated(false);
     setPasscode('');
+    writeCachedOverview(null);
+    writeCachedAdminStatus({ claimed, authenticated: false, supabaseConnected });
+    try {
+      await apiFetch('/api/main-admin/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
   };
 
   const handleChangeAdminPassword = async (e: React.FormEvent) => {
@@ -621,13 +757,21 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     return overview.unions.filter((u) => u.name.toLowerCase().includes(q));
   }, [overview, searchQuery]);
 
-  if (statusLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F6F7FB] dark:bg-[#0D101B]">
-        <div className="w-8 h-8 rounded-full border-4 border-[#6D4AFF] border-t-transparent animate-spin" />
-      </div>
-    );
-  }
+  const brandLogoUrl =
+    overview?.globalSettings.appLogoUrl ||
+    appLogoUrl ||
+    (() => {
+      try {
+        const raw = localStorage.getItem('bagishik_bootstrap_cache_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as { globalSettings?: { appLogoUrl?: string } };
+          if (parsed?.globalSettings?.appLogoUrl) return parsed.globalSettings.appLogoUrl;
+        }
+      } catch {
+        // ignore
+      }
+      return DEFAULT_LOGO_URL;
+    })();
 
   // LOGIN / FIRST-RUN SETUP SCREEN
   if (!authenticated) {
@@ -637,7 +781,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
           <div className="flex flex-col items-center text-center gap-3">
             <div className="p-1.5 rounded-full bg-gradient-to-br from-[#6D4AFF]/20 to-[#13B4BC]/25 border border-slate-200/80 dark:border-slate-700/70 shadow-md">
               <LogoBadge
-                src="https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg"
+                src={brandLogoUrl}
                 alt="Bageeshik Admin"
                 sizeClass="w-20 h-20"
               />
@@ -647,6 +791,9 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                 Bageeshik Admin
               </h1>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)
+              </p>
+              <p className="text-[11px] font-medium text-[#6D4AFF] dark:text-[#A78BFA] mt-0.5">
                 কেন্দ্রীয় নিয়ন্ত্রণ কনসোল
               </p>
             </div>
@@ -906,11 +1053,18 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
           <div className="h-16 px-5 flex items-center justify-between">
             <div className="flex items-center gap-3 min-w-0">
               <LogoBadge
-                src="https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg"
+                src={brandLogoUrl}
                 alt="Bageeshik Admin"
                 sizeClass="w-9 h-9"
               />
-              <span className="text-base font-bold tracking-tight truncate">Bageeshik Admin</span>
+              <div className="min-w-0">
+                <span className="block text-base font-bold tracking-tight truncate leading-tight">
+                  Bageeshik Admin
+                </span>
+                <span className="block text-[10px] text-slate-400 truncate">
+                  বাংলাদেশ গীতা শিক্ষা কমিটি
+                </span>
+              </div>
             </div>
             <button
               type="button"
@@ -1042,7 +1196,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean White Top Bar */}
-        <header className="sticky top-0 z-30 bg-[#F6F7FB]/90 dark:bg-[#0B0E17]/90 backdrop-blur-md px-4 sm:px-7 py-4">
+        <header className="sticky top-0 z-30 bg-[#F6F7FB]/[0.98] dark:bg-[#0B0E17]/[0.98] border-b border-slate-200/70 dark:border-slate-800/70 px-4 sm:px-7 py-4">
           <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             {/* Left Title + Subtitle */}
             <div className="flex items-start gap-3 min-w-0">
@@ -1101,7 +1255,7 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
 
               <div className="hidden md:flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-xl bg-white dark:bg-[#151828] border border-slate-200/80 dark:border-slate-800">
                 <LogoBadge
-                  src={overview?.globalSettings.appLogoUrl || 'https://i.postimg.cc/SK2kSqgd/Screenshot-20261128-211346.jpg'}
+                  src={brandLogoUrl}
                   alt="Bageeshik Admin"
                   sizeClass="w-7 h-7"
                 />
@@ -1118,14 +1272,11 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
           {!overview ? (
             <div className="p-12 text-center text-sm text-slate-500">তথ্য লোড হচ্ছে...</div>
           ) : (
-            <AnimatePresence mode="wait">
               <motion.div
                 key={section}
-                variants={VIEW_VARIANTS}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                transition={VIEW_TRANSITION}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                 className="space-y-5"
               >
               {/* ============================================================
@@ -2397,7 +2548,6 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                 </div>
               )}
               </motion.div>
-            </AnimatePresence>
           )}
         </main>
       </div>

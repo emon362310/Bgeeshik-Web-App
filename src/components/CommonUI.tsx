@@ -37,6 +37,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     <img
       src={src}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}
@@ -72,6 +74,7 @@ export const LogoBadge: React.FC<LogoBadgeProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setErr(true)}
       className={`${sizeClass} rounded-full object-cover border border-teal-300/70 dark:border-teal-500/40 shadow-sm shrink-0 bg-white`}

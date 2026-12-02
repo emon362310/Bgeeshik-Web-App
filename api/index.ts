@@ -24,7 +24,16 @@ export default async function handler(req: Request, res: Response): Promise<void
     const isLightweightRoute =
       pathOnly === '/api/bootstrap' ||
       pathOnly === '/api/auth/me' ||
-      pathOnly === '/api/main-admin/status';
+      pathOnly === '/api/union/dashboard' ||
+      pathOnly === '/api/main-admin/status' ||
+      pathOnly === '/api/main-admin/login' ||
+      pathOnly === '/api/main-admin/overview' ||
+      pathOnly === '/api/main-admin/users' ||
+      pathOnly === '/api/main-admin/supabase-sql' ||
+      pathOnly === '/api/main-admin/supabase-status' ||
+      pathOnly === '/api/main-admin/attendance/teachers' ||
+      pathOnly === '/api/main-admin/attendance/records' ||
+      (req.method === 'GET' && /^\/api\/main-admin\/unions\/[^/]+$/.test(pathOnly));
 
     if (!isLightweightRoute) {
       await store.ensureReady();

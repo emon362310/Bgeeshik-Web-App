@@ -500,7 +500,7 @@ export function createApiApp(): Express {
 
   app.get('/api/union/dashboard', requireUserAuth, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    await store.refreshFromSupabase(true);
+    await store.ensureUnionReady(user.unionId);
     const dashboard = store.getUnionDashboard(user.unionId);
     if (!dashboard) {
       res.status(404).json({ error: 'ইউনিয়ন তথ্য পাওয়া যায়নি।' });
@@ -844,7 +844,7 @@ export function createApiApp(): Express {
   });
 
   // Schools & Students
-  app.post('/api/union/schools', requireUnionManager, (req: AuthedRequest, res) => {
+  app.post('/api/union/schools', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
     const { schoolName, teacherOne, teacherTwo, address } = req.body || {};
     if (!String(schoolName || '').trim() || !String(teacherOne || '').trim()) {
@@ -860,23 +860,40 @@ export function createApiApp(): Express {
       address: String(address || '').trim(),
       createdAt: new Date().toISOString(),
     };
+    await store.flushSync();
+    const supaRes = await store.upsertSchoolInSupabase(item);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ স্কুল সংরক্ষণ করা যায়নি।' });
+      return;
+    }
     store.getState().schools.unshift(item);
-    store.persist();
+    store.saveLocalOnly();
     res.status(201).json({ school: item });
   });
 
   app.delete('/api/union/schools/:id', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
-    const state = store.getState();
-    const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
+    await store.flushSync();
+    let state = store.getState();
+    let idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
+    if (idx === -1) {
+      await store.refreshFromSupabase(true);
+      state = store.getState();
+      idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === user.unionId);
+    }
     if (idx === -1) {
       res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
       return;
     }
-    await store.deleteWhereEqFromSupabase('school_students', 'school_id', req.params.id);
-    await store.deleteRowFromSupabase('union_schools', req.params.id);
+    const delRes = await store.deleteSchoolInSupabase(req.params.id);
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'ডাটাবেজ থেকে স্কুল ডিলিট করা যায়নি।' });
+      return;
+    }
     state.schools.splice(idx, 1);
     state.students = state.students.filter((st) => st.schoolId !== req.params.id);
+    state.attendanceTeachers = state.attendanceTeachers.filter((t) => t.schoolId !== req.params.id);
+    state.attendanceRecords = state.attendanceRecords.filter((r) => r.schoolId !== req.params.id);
     store.saveLocalOnly();
     res.json({ ok: true });
   });
@@ -1181,7 +1198,7 @@ export function createApiApp(): Express {
       res.status(400).json({ error: 'পাসওয়ার্ড দিন।' });
       return;
     }
-    await store.refreshFromSupabase(true);
+    await store.ensureBootstrapReady();
     const envPasscode = process.env.MAIN_ADMIN_PASSCODE?.trim();
     const state = store.getState();
 
@@ -1264,55 +1281,12 @@ export function createApiApp(): Express {
   });
 
   app.get('/api/main-admin/overview', requireMainAdminAuth, async (_req, res) => {
-    await store.refreshFromSupabase(true);
-    const state = store.getState();
-    const rankings = store.computeUnionRankings();
-    const totalSchools = state.schools.length;
-    const totalStudents = state.students.length;
-    const totalMembers = state.members.length;
-    const totalEvents = state.events.length;
-    const totalMeetings = state.meetings.length;
-    const totalUsers = state.users.length;
-    const totalIncome = state.transactions
-      .filter((t) => t.txType === 'income')
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
-    const totalExpense = state.transactions
-      .filter((t) => t.txType === 'expense')
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
-    const supabaseStorage = await store.getSupabaseStorageMetrics();
-
-    res.json({
-      globalSettings: state.globalSettings,
-      sliderImages: state.sliderImages,
-      committeeDirectors: state.committeeDirectors,
-      unions: state.unions,
-      rankings,
-      passwordResetRequests: state.passwordResetRequests,
-      supabaseStorage,
-      totals: {
-        unionsCount: state.unions.length,
-        claimedUnionsCount: state.unions.filter((u) => u.isClaimed).length,
-        totalSchools,
-        totalStudents,
-        totalMembers,
-        totalEvents,
-        totalMeetings,
-        totalUsers,
-        totalIncome,
-        totalExpense,
-        totalBalance: totalIncome - totalExpense,
-        pendingResets: state.passwordResetRequests.filter((r) => r.status === 'pending').length,
-        pendingTeacherApprovals: state.attendanceTeachers.filter(
-          (t) => t.approvalStatus === 'pending'
-        ).length,
-        totalAttendanceTeachers: state.attendanceTeachers.length,
-        totalAttendanceRecords: state.attendanceRecords.length,
-      },
-    });
+    const overview = await store.getFastMainAdminOverview();
+    res.json(overview);
   });
 
   app.get('/api/main-admin/unions/:id', requireMainAdminAuth, async (req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureUnionReady(req.params.id);
     const dashboard = store.getUnionDashboard(req.params.id);
     if (!dashboard) {
       res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
@@ -1429,7 +1403,7 @@ export function createApiApp(): Express {
   });
 
   // Main Admin: Union Schools & Students CRUD
-  app.post('/api/main-admin/unions/:unionId/schools', requireMainAdminAuth, (req, res) => {
+  app.post('/api/main-admin/unions/:unionId/schools', requireMainAdminAuth, async (req, res) => {
     const state = store.getState();
     const union = state.unions.find((u) => u.id === req.params.unionId);
     if (!union) {
@@ -1450,14 +1424,26 @@ export function createApiApp(): Express {
       address: String(address || '').trim(),
       createdAt: new Date().toISOString(),
     };
+    await store.flushSync();
+    const supaRes = await store.upsertSchoolInSupabase(item);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ স্কুল সংরক্ষণ করা যায়নি।' });
+      return;
+    }
     state.schools.unshift(item);
-    store.persist();
+    store.saveLocalOnly();
     res.status(201).json({ school: item });
   });
 
-  app.patch('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, (req, res) => {
-    const state = store.getState();
-    const item = state.schools.find((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+  app.patch('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, async (req, res) => {
+    await store.flushSync();
+    let state = store.getState();
+    let item = state.schools.find((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (!item) {
+      await store.refreshFromSupabase(true);
+      state = store.getState();
+      item = state.schools.find((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    }
     if (!item) {
       res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
       return;
@@ -1466,21 +1452,37 @@ export function createApiApp(): Express {
     if (req.body?.teacherOne !== undefined) item.teacherOne = String(req.body.teacherOne).trim() || item.teacherOne;
     if (req.body?.teacherTwo !== undefined) item.teacherTwo = String(req.body.teacherTwo).trim();
     if (req.body?.address !== undefined) item.address = String(req.body.address).trim();
-    store.persist();
+    const supaRes = await store.upsertSchoolInSupabase(item);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ স্কুল আপডেট করা যায়নি।' });
+      return;
+    }
+    store.saveLocalOnly();
     res.json({ school: item });
   });
 
   app.delete('/api/main-admin/unions/:unionId/schools/:id', requireMainAdminAuth, async (req, res) => {
-    const state = store.getState();
-    const idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    await store.flushSync();
+    let state = store.getState();
+    let idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    if (idx === -1) {
+      await store.refreshFromSupabase(true);
+      state = store.getState();
+      idx = state.schools.findIndex((s) => s.id === req.params.id && s.unionId === req.params.unionId);
+    }
     if (idx === -1) {
       res.status(404).json({ error: 'স্কুল পাওয়া যায়নি।' });
       return;
     }
-    await store.deleteWhereEqFromSupabase('school_students', 'school_id', req.params.id);
-    await store.deleteRowFromSupabase('union_schools', req.params.id);
+    const delRes = await store.deleteSchoolInSupabase(req.params.id);
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'ডাটাবেজ থেকে স্কুল ডিলিট করা যায়নি।' });
+      return;
+    }
     state.schools.splice(idx, 1);
     state.students = state.students.filter((st) => st.schoolId !== req.params.id);
+    state.attendanceTeachers = state.attendanceTeachers.filter((t) => t.schoolId !== req.params.id);
+    state.attendanceRecords = state.attendanceRecords.filter((r) => r.schoolId !== req.params.id);
     store.saveLocalOnly();
     res.json({ ok: true });
   });
@@ -1996,7 +1998,7 @@ export function createApiApp(): Express {
 
   // Main Admin: Complete Users & Admins Directory across all 13 unions
   app.get('/api/main-admin/users', requireMainAdminAuth, async (_req, res) => {
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const unionMap = new Map(state.unions.map((u) => [u.id, u]));
     const users = state.users
@@ -2334,7 +2336,7 @@ export function createApiApp(): Express {
   // --------------------------------------------------------------------------
 
   app.get('/api/main-admin/attendance/teachers', requireMainAdminAuth, async (_req, res) => {
-    await store.pullAttendanceFromSupabase();
+    await store.pullAttendanceTeachersReady();
     const state = store.getState();
     const unionMap = new Map(state.unions.map((u) => [u.id, u]));
     const schoolMap = new Map(state.schools.map((s) => [s.id, s]));

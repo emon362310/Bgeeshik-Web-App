@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { MotionConfig, motion } from 'motion/react';
 import { AuthPortal } from './components/AuthPortal.tsx';
 import { ToastBanner, type ToastMessage } from './components/CommonUI.tsx';
 import { MainAdminPanel } from './components/MainAdminPanel.tsx';
 import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
 import { UnionWorkspace } from './components/UnionWorkspace.tsx';
 import { apiFetch } from './lib/api.ts';
-import { VIEW_TRANSITION, VIEW_VARIANTS } from './lib/motionPresets.ts';
-import type { AppUser, GlobalSettings } from './types/bagishik.ts';
+import { VIEW_TRANSITION } from './lib/motionPresets.ts';
+import {
+  DEFAULT_LOGO_URL,
+  UNION_LIST,
+  type AppUser,
+  type GlobalSettings,
+} from './types/bagishik.ts';
 
 interface BootstrapPayload {
   globalSettings: GlobalSettings;
@@ -20,6 +25,77 @@ interface BootstrapPayload {
   }>;
 }
 
+const BOOTSTRAP_CACHE_KEY = 'bagishik_bootstrap_cache_v1';
+const USER_CACHE_KEY = 'bagishik_user_cache_v1';
+
+const FALLBACK_BOOTSTRAP: BootstrapPayload = {
+  globalSettings: {
+    appName: 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)',
+    appLogoUrl: DEFAULT_LOGO_URL,
+    adminWhatsapp: '',
+    developer: {
+      name: '',
+      role: '',
+      photoUrl: '',
+      facebook: '',
+      whatsapp: '',
+      telegram: '',
+      linkedin: '',
+      twitter: '',
+      portfolio: '',
+    },
+  },
+  unions: UNION_LIST.map((u) => ({
+    id: u.id,
+    serialNo: u.serialNo,
+    name: u.name,
+    logoUrl: DEFAULT_LOGO_URL,
+    isClaimed: false,
+  })),
+};
+
+function readInitialBootstrap(): BootstrapPayload {
+  try {
+    const raw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as BootstrapPayload;
+      if (parsed?.globalSettings && Array.isArray(parsed?.unions) && parsed.unions.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return FALLBACK_BOOTSTRAP;
+}
+
+function readInitialUser(): AppUser | null {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AppUser;
+      if (parsed?.id && parsed?.unionId) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null;
+}
+
+function writeCachedUser(user: AppUser | null) {
+  try {
+    if (user) {
+      localStorage.setItem(USER_CACHE_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(USER_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() =>
     window.location.pathname.startsWith('/admin')
@@ -27,10 +103,8 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const [bootstrapping, setBootstrapping] = useState(true);
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
-  const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
-  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapPayload>(readInitialBootstrap);
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(readInitialUser);
   const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
 
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
@@ -57,71 +131,51 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const loadInitialData = useCallback(async () => {
-    const BOOTSTRAP_CACHE_KEY = 'bagishik_bootstrap_cache_v1';
-    setBootstrapping(true);
-    setBootstrapError(null);
+  const refreshInitialData = useCallback(async () => {
     try {
-      const [bootRes, meRes] = await Promise.all([
+      const [bootResult, meResult] = await Promise.allSettled([
         apiFetch<BootstrapPayload>('/api/bootstrap'),
-        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me').catch(() => ({
-          user: null as AppUser | null,
-          blockedMessage: undefined,
-        })),
+        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me'),
       ]);
-      setBootstrap(bootRes);
-      try {
-        localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(bootRes));
-      } catch {
-        // ignore quota errors
-      }
-      setCurrentUser(meRes.user);
-      if (meRes.blockedMessage) {
-        setBlockedNotice(meRes.blockedMessage);
-      }
-    } catch (err: unknown) {
-      let restored = false;
-      try {
-        const cachedRaw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
-        if (cachedRaw) {
-          const cached = JSON.parse(cachedRaw) as BootstrapPayload;
-          if (cached?.globalSettings && Array.isArray(cached?.unions)) {
-            setBootstrap(cached);
-            restored = true;
-          }
+
+      if (bootResult.status === 'fulfilled') {
+        const bootRes = bootResult.value;
+        setBootstrap(bootRes);
+        try {
+          localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(bootRes));
+        } catch {
+          // ignore quota errors
         }
-      } catch {
-        // ignore corrupt cache
       }
-      if (!restored) {
-        setBootstrapError(
-          err instanceof Error && err.message
-            ? err.message
-            : 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।'
-        );
+
+      if (meResult.status === 'fulfilled') {
+        const meRes = meResult.value;
+        setCurrentUser(meRes.user);
+        writeCachedUser(meRes.user);
+        if (meRes.blockedMessage) {
+          setBlockedNotice(meRes.blockedMessage);
+        }
       }
-    } finally {
-      setBootstrapping(false);
+    } catch {
+      // silent background sync
     }
   }, []);
 
-  // Load bootstrap & auto-restore persistent session cookie
+  // Refresh bootstrap & session cookie silently in background (0ms splash)
   useEffect(() => {
-    if (isAdminRoute) {
-      setBootstrapping(false);
-      return;
-    }
-    void loadInitialData();
-  }, [isAdminRoute, loadInitialData]);
+    if (isAdminRoute) return;
+    void refreshInitialData();
+  }, [isAdminRoute, refreshInitialData]);
 
   const handleLogout = async () => {
+    setCurrentUser(null);
+    writeCachedUser(null);
+    showToast('success', 'সফলভাবে লগআউট হয়েছেন।');
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     }
-    setCurrentUser(null);
-    showToast('success', 'সফলভাবে লগআউট হয়েছেন।');
   };
 
   const toggleTheme = () => {
@@ -142,85 +196,45 @@ export default function App() {
     );
   }
 
-  if (bootstrapping) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F2FAFA] dark:bg-[#0B1316]">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-full border-4 border-[#13B4BC] border-t-transparent animate-spin" />
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-            বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক) লোড হচ্ছে...
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!bootstrap) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F2FAFA] dark:bg-[#0B1316] px-4">
-        <div className="max-w-md w-full bg-white dark:bg-[#101C20] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-sm">
-          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-            সার্ভার সংযোগ পাওয়া যায়নি
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {bootstrapError || 'অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।'}
-          </p>
-          <button
-            type="button"
-            onClick={() => void loadInitialData()}
-            className="min-h-[42px] px-5 py-2 rounded-xl bg-[#13B4BC] text-white text-sm font-semibold cursor-pointer"
-          >
-            পুনরায় চেষ্টা করুন
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <MotionConfig reducedMotion="user">
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       <OfflineIndicator />
-      <AnimatePresence mode="wait">
-        {currentUser ? (
-          <motion.div
-            key="workspace-view"
-            variants={VIEW_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            transition={VIEW_TRANSITION}
-          >
-            <UnionWorkspace
-              user={currentUser}
-              theme={theme}
-              onToggleTheme={toggleTheme}
-              onLogout={handleLogout}
-              onToast={showToast}
-            />
-          </motion.div>
-        ) : (
-          <motion.div
-            key="auth-view"
-            variants={VIEW_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            transition={VIEW_TRANSITION}
-          >
-            <AuthPortal
-              globalSettings={bootstrap.globalSettings}
-              unions={bootstrap.unions}
-              blockedNotice={blockedNotice}
-              onAuthenticated={(u) => {
-                setBlockedNotice(null);
-                setCurrentUser(u);
-              }}
-              onToast={showToast}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {currentUser ? (
+        <motion.div
+          key="workspace-view"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={VIEW_TRANSITION}
+        >
+          <UnionWorkspace
+            user={currentUser}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onLogout={handleLogout}
+            onToast={showToast}
+          />
+        </motion.div>
+      ) : (
+        <motion.div
+          key="auth-view"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={VIEW_TRANSITION}
+        >
+          <AuthPortal
+            globalSettings={bootstrap.globalSettings}
+            unions={bootstrap.unions}
+            blockedNotice={blockedNotice}
+            onAuthenticated={(u) => {
+              setBlockedNotice(null);
+              setCurrentUser(u);
+              writeCachedUser(u);
+            }}
+            onToast={showToast}
+          />
+        </motion.div>
+      )}
     </MotionConfig>
   );
 }

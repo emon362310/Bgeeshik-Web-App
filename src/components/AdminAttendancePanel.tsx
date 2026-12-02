@@ -119,6 +119,63 @@ function formatBengaliMonthTitle(monthKey: string): string {
   return `${BENGALI_MONTHS[idx]} ${yStr}`;
 }
 
+const ATT_TEACHERS_CACHE_KEY = 'bagishik_admin_att_teachers_v1';
+const ATT_RECORDS_CACHE_PREFIX = 'bagishik_admin_att_records_v1_';
+
+function readCachedTeachers(): { teachers: AdminAttendanceTeacherEntry[]; schools: UnionSchool[] } | null {
+  try {
+    const raw = localStorage.getItem(ATT_TEACHERS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.teachers) && Array.isArray(parsed?.schools)) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeCachedTeachers(teachers: AdminAttendanceTeacherEntry[], schools: UnionSchool[]) {
+  try {
+    localStorage.setItem(ATT_TEACHERS_CACHE_KEY, JSON.stringify({ teachers, schools }));
+  } catch {
+    try {
+      localStorage.setItem(
+        ATT_TEACHERS_CACHE_KEY,
+        JSON.stringify({ teachers: teachers.map((t) => ({ ...t, photoUrl: '' })), schools })
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+interface AttRecordsCache {
+  schools: UnionSchool[];
+  students: SchoolStudent[];
+  records: StudentAttendanceRecord[];
+  teachers: AttendanceTeacher[];
+}
+
+function readCachedAttRecords(key: string): AttRecordsCache | null {
+  try {
+    const raw = localStorage.getItem(`${ATT_RECORDS_CACHE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.schools) && Array.isArray(parsed?.records)) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeCachedAttRecords(key: string, payload: AttRecordsCache) {
+  try {
+    localStorage.setItem(`${ATT_RECORDS_CACHE_PREFIX}${key}`, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   mode,
   appName,
@@ -130,9 +187,14 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   // ============================================================================
   // STATE: TEACHERS APPROVAL
   // ============================================================================
-  const [teachers, setTeachers] = useState<AdminAttendanceTeacherEntry[]>([]);
-  const [teacherSchools, setTeacherSchools] = useState<UnionSchool[]>([]);
-  const [teachersLoading, setTeachersLoading] = useState(true);
+  const [cachedTeachersInit] = useState(() => readCachedTeachers());
+  const [teachers, setTeachers] = useState<AdminAttendanceTeacherEntry[]>(
+    () => cachedTeachersInit?.teachers || []
+  );
+  const [teacherSchools, setTeacherSchools] = useState<UnionSchool[]>(
+    () => cachedTeachersInit?.schools || []
+  );
+  const [teachersLoading, setTeachersLoading] = useState(() => !cachedTeachersInit);
   const [teacherBusyId, setTeacherBusyId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | TeacherApprovalStatus>('pending');
   const [teacherUnionFilter, setTeacherUnionFilter] = useState<string>('all');
@@ -164,11 +226,17 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const [attSearch, setAttSearch] = useState<string>('');
   const [attViewMode, setAttViewMode] = useState<'matrix' | 'logs'>('matrix');
 
-  const [attLoading, setAttLoading] = useState(true);
-  const [attSchools, setAttSchools] = useState<UnionSchool[]>([]);
-  const [attStudents, setAttStudents] = useState<SchoolStudent[]>([]);
-  const [attRecords, setAttRecords] = useState<StudentAttendanceRecord[]>([]);
-  const [attTeachers, setAttTeachers] = useState<AttendanceTeacher[]>([]);
+  const initialAttKey = `${getCurrentMonthKey()}__`;
+  const [cachedAttInit] = useState(() => readCachedAttRecords(initialAttKey));
+  const [attLoading, setAttLoading] = useState(() => !cachedAttInit);
+  const [attSchools, setAttSchools] = useState<UnionSchool[]>(() => cachedAttInit?.schools || []);
+  const [attStudents, setAttStudents] = useState<SchoolStudent[]>(() => cachedAttInit?.students || []);
+  const [attRecords, setAttRecords] = useState<StudentAttendanceRecord[]>(
+    () => cachedAttInit?.records || []
+  );
+  const [attTeachers, setAttTeachers] = useState<AttendanceTeacher[]>(
+    () => cachedAttInit?.teachers || []
+  );
   const [exportingSheet, setExportingSheet] = useState(false);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
 
@@ -176,7 +244,8 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   // DATA LOADERS
   // ============================================================================
   const loadTeachers = async () => {
-    setTeachersLoading(true);
+    const cached = readCachedTeachers();
+    if (!cached && teachers.length === 0) setTeachersLoading(true);
     try {
       const res = await apiFetch<{
         teachers: AdminAttendanceTeacherEntry[];
@@ -185,15 +254,28 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       }>('/api/main-admin/attendance/teachers');
       setTeachers(res.teachers);
       setTeacherSchools(res.schools);
+      writeCachedTeachers(res.teachers, res.schools);
     } catch (err: unknown) {
-      onToast('error', err instanceof Error ? err.message : 'শিক্ষক তালিকা লোড হয়নি।');
+      if (teachers.length === 0) {
+        onToast('error', err instanceof Error ? err.message : 'শিক্ষক তালিকা লোড হয়নি।');
+      }
     } finally {
       setTeachersLoading(false);
     }
   };
 
   const loadAttendance = async () => {
-    setAttLoading(true);
+    const cacheKey = `${monthKey}_${attUnionFilter}_${attSchoolFilter}`;
+    const cached = readCachedAttRecords(cacheKey);
+    if (cached) {
+      setAttSchools(cached.schools);
+      setAttStudents(cached.students);
+      setAttRecords(cached.records);
+      setAttTeachers(cached.teachers);
+      setAttLoading(false);
+    } else if (attStudents.length === 0 && attRecords.length === 0) {
+      setAttLoading(true);
+    }
     try {
       const params = new URLSearchParams();
       if (monthKey) params.set('month', monthKey);
@@ -211,8 +293,16 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       setAttStudents(res.students);
       setAttRecords(res.records);
       setAttTeachers(res.teachers);
+      writeCachedAttRecords(cacheKey, {
+        schools: res.schools,
+        students: res.students,
+        records: res.records,
+        teachers: res.teachers,
+      });
     } catch (err: unknown) {
-      onToast('error', err instanceof Error ? err.message : 'উপস্থিতির তথ্য লোড হয়নি।');
+      if (!cached && attRecords.length === 0) {
+        onToast('error', err instanceof Error ? err.message : 'উপস্থিতির তথ্য লোড হয়নি।');
+      }
     } finally {
       setAttLoading(false);
     }

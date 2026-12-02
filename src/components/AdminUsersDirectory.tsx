@@ -39,14 +39,42 @@ const ROLE_LABELS: Record<UserRole, string> = {
   user: 'সাধারণ ইউজার',
 };
 
+const ADMIN_USERS_CACHE_KEY = 'bagishik_admin_users_v1';
+
+function readCachedAdminUsers(): AdminUserDirectoryEntry[] {
+  try {
+    const raw = localStorage.getItem(ADMIN_USERS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as AdminUserDirectoryEntry[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedAdminUsers(list: AdminUserDirectoryEntry[]) {
+  try {
+    localStorage.setItem(ADMIN_USERS_CACHE_KEY, JSON.stringify(list));
+  } catch {
+    try {
+      localStorage.setItem(
+        ADMIN_USERS_CACHE_KEY,
+        JSON.stringify(list.map((u) => ({ ...u, photoUrl: '' })))
+      );
+    } catch {
+      // ignore quota
+    }
+  }
+}
+
 export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
   unions,
   searchQuery = '',
   onRefreshOverview,
   onToast,
 }) => {
-  const [users, setUsers] = useState<AdminUserDirectoryEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [users, setUsers] = useState<AdminUserDirectoryEntry[]>(readCachedAdminUsers);
+  const [loading, setLoading] = useState(() => readCachedAdminUsers().length === 0);
   const [busy, setBusy] = useState(false);
 
   // Filters
@@ -86,15 +114,18 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
     try {
       const res = await apiFetch<{ users: AdminUserDirectoryEntry[] }>('/api/main-admin/users');
       setUsers(res.users);
+      writeCachedAdminUsers(res.users);
     } catch (err: unknown) {
-      onToast('error', err instanceof Error ? err.message : 'ইউজার তালিকা লোড হয়নি।');
+      if (users.length === 0) {
+        onToast('error', err instanceof Error ? err.message : 'ইউজার তালিকা লোড হয়নি।');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadUsers();
+    void loadUsers();
   }, []);
 
   const filteredUsers = useMemo(() => {

@@ -137,7 +137,13 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
   const [activeTab, setActiveTab] = useState<AdminUnionTab>('info');
   const [hoveredBarIdx, setHoveredBarIdx] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deletingSchoolId, setDeletingSchoolId] = useState<string | null>(null);
+  const [hiddenSchoolIds, setHiddenSchoolIds] = useState<Record<string, true>>({});
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+
+  useEffect(() => {
+    setHiddenSchoolIds({});
+  }, [selectedUnionId]);
 
   const rankingByUnion = useMemo(() => {
     const map = new Map<string, UnionRankingEntry>();
@@ -331,14 +337,23 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
   };
 
   const handleDeleteSchool = async (id: string) => {
+    if (deletingSchoolId) return;
+    setDeletingSchoolId(id);
     setBusy(true);
+    setHiddenSchoolIds((prev) => ({ ...prev, [id]: true }));
     try {
       await apiFetch(`/api/main-admin/unions/${selectedUnionId}/schools/${id}`, { method: 'DELETE' });
       onToast('success', 'স্কুল ও সংশ্লিষ্ট শিক্ষার্থী তালিকা মুছে ফেলা হয়েছে।');
       await reloadBoth();
     } catch (err: unknown) {
+      setHiddenSchoolIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
     } finally {
+      setDeletingSchoolId(null);
       setBusy(false);
     }
   };
@@ -1843,10 +1858,14 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                     )}
 
                     <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
-                      {unionDetail.schools.length === 0 ? (
-                        <p className="text-xs text-slate-500 py-4 text-center">কোনো স্কুল নেই।</p>
-                      ) : (
-                        unionDetail.schools.map((sc: UnionSchool) => {
+                      {(() => {
+                        const visibleSchools = unionDetail.schools.filter(
+                          (sc: UnionSchool) => !hiddenSchoolIds[sc.id]
+                        );
+                        if (visibleSchools.length === 0) {
+                          return <p className="text-xs text-slate-500 py-4 text-center">কোনো স্কুল নেই।</p>;
+                        }
+                        return visibleSchools.map((sc: UnionSchool) => {
                           const scStudents = unionDetail.students.filter(
                             (st) => st.schoolId === sc.id
                           );
@@ -1945,8 +1964,9 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={deletingSchoolId === sc.id}
                                       onClick={() => handleDeleteSchool(sc.id)}
-                                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
+                                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 disabled:opacity-50 cursor-pointer"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
@@ -2112,8 +2132,8 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                               )}
                             </div>
                           );
-                        })
-                      )}
+                        });
+                      })()}
                     </div>
                   </div>
                 )}
