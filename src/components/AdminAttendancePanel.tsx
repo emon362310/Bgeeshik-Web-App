@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
+  Building2,
   CalendarCheck,
   Check,
   CheckCircle2,
@@ -10,14 +11,20 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  GraduationCap,
   KeyRound,
+  Phone,
   Plus,
   RefreshCw,
+  School,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
   UserX,
+  Users,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -36,7 +43,7 @@ import type {
 import { SafeImage } from './CommonUI.tsx';
 
 interface AdminAttendancePanelProps {
-  mode: 'teachers' | 'attendance';
+  mode: 'teachers' | 'directory' | 'attendance';
   appName: string;
   unions: UnionInfo[];
   searchQuery?: string;
@@ -176,6 +183,41 @@ function writeCachedAttRecords(key: string, payload: AttRecordsCache) {
   }
 }
 
+function clearAttendanceClientCache() {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(ATT_RECORDS_CACHE_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore
+  }
+}
+
+const ARCHIVE_TABLE_SQL = `create table if not exists public.admin_attendance_archive (
+  id text primary key,
+  session_id text,
+  union_id text not null references public.unions(id) on delete cascade,
+  school_id text not null references public.union_schools(id) on delete cascade,
+  student_id text not null references public.school_students(id) on delete cascade,
+  teacher_id text,
+  teacher_name text not null default '',
+  attendance_date text not null,
+  status text not null check (status in ('present', 'absent', 'late', 'leave')),
+  remarks text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists idx_admin_att_archive_date on public.admin_attendance_archive(attendance_date);
+create index if not exists idx_admin_att_archive_union on public.admin_attendance_archive(union_id);
+create index if not exists idx_admin_att_archive_school on public.admin_attendance_archive(school_id);
+create unique index if not exists idx_admin_att_archive_student_date on public.admin_attendance_archive(student_id, attendance_date);
+alter table public.admin_attendance_archive enable row level security;`;
+
 export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   mode,
   appName,
@@ -185,7 +227,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   onToast,
 }) => {
   // ============================================================================
-  // STATE: TEACHERS APPROVAL
+  // STATE: TEACHERS APPROVAL & APPROVED TEACHERS DIRECTORY
   // ============================================================================
   const [cachedTeachersInit] = useState(() => readCachedTeachers());
   const [teachers, setTeachers] = useState<AdminAttendanceTeacherEntry[]>(
@@ -199,6 +241,10 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | TeacherApprovalStatus>('pending');
   const [teacherUnionFilter, setTeacherUnionFilter] = useState<string>('all');
   const [teacherSearch, setTeacherSearch] = useState('');
+  const [dirUnionFilter, setDirUnionFilter] = useState<string>('all');
+  const [dirSchoolFilter, setDirSchoolFilter] = useState<string>('all');
+  const [dirStatusFilter, setDirStatusFilter] = useState<'all' | 'active' | 'blocked'>('all');
+  const [dirSearch, setDirSearch] = useState('');
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pwdEditId, setPwdEditId] = useState<string | null>(null);
@@ -237,6 +283,10 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const [attTeachers, setAttTeachers] = useState<AttendanceTeacher[]>(
     () => cachedAttInit?.teachers || []
   );
+  const [archiveTableReady, setArchiveTableReady] = useState<boolean>(true);
+  const [archiveSqlCopied, setArchiveSqlCopied] = useState<boolean>(false);
+  const [showDeleteMonthConfirm, setShowDeleteMonthConfirm] = useState<boolean>(false);
+  const [deletingMonth, setDeletingMonth] = useState<boolean>(false);
   const [exportingSheet, setExportingSheet] = useState(false);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
 
@@ -287,12 +337,14 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
         students: SchoolStudent[];
         records: StudentAttendanceRecord[];
         teachers: AttendanceTeacher[];
+        archiveTableReady?: boolean;
       }>(`/api/main-admin/attendance/records?${params.toString()}`);
 
       setAttSchools(res.schools);
       setAttStudents(res.students);
       setAttRecords(res.records);
       setAttTeachers(res.teachers);
+      setArchiveTableReady(res.archiveTableReady !== false);
       writeCachedAttRecords(cacheKey, {
         schools: res.schools,
         students: res.students,
@@ -309,7 +361,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   };
 
   useEffect(() => {
-    if (mode === 'teachers') {
+    if (mode === 'teachers' || mode === 'directory') {
       void loadTeachers();
     } else {
       void loadAttendance();
@@ -354,6 +406,110 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       return true;
     });
   }, [teachers, statusFilter, teacherUnionFilter, teacherSearch, searchQuery]);
+
+  // Approved Teachers Directory derived state
+  const approvedTeachersAll = useMemo(
+    () => teachers.filter((t) => t.approvalStatus === 'approved'),
+    [teachers]
+  );
+
+  const dirStats = useMemo(() => {
+    const activeCount = approvedTeachersAll.filter((t) => !t.isBlocked).length;
+    const distinctSchools = new Set(approvedTeachersAll.map((t) => t.schoolId).filter(Boolean)).size;
+    const distinctUnions = new Set(approvedTeachersAll.map((t) => t.unionId).filter(Boolean)).size;
+    return {
+      total: approvedTeachersAll.length,
+      activeCount,
+      distinctSchools,
+      distinctUnions,
+    };
+  }, [approvedTeachersAll]);
+
+  const dirUnionBreakdown = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of approvedTeachersAll) {
+      counts.set(t.unionId, (counts.get(t.unionId) || 0) + 1);
+    }
+    return unions.map((u) => ({
+      unionId: u.id,
+      unionName: u.name,
+      count: counts.get(u.id) || 0,
+    }));
+  }, [approvedTeachersAll, unions]);
+
+  const dirAvailableSchools = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of approvedTeachersAll) {
+      if (dirUnionFilter !== 'all' && t.unionId !== dirUnionFilter) continue;
+      counts.set(t.schoolId, (counts.get(t.schoolId) || 0) + 1);
+    }
+    return teacherSchools
+      .filter((sc) => dirUnionFilter === 'all' || sc.unionId === dirUnionFilter)
+      .map((sc) => ({
+        ...sc,
+        teacherCount: counts.get(sc.id) || 0,
+      }))
+      .sort((a, b) => b.teacherCount - a.teacherCount || a.schoolName.localeCompare(b.schoolName));
+  }, [approvedTeachersAll, teacherSchools, dirUnionFilter]);
+
+  const filteredDirectoryTeachers = useMemo(() => {
+    const q = (dirSearch || searchQuery).trim().toLowerCase();
+    return approvedTeachersAll.filter((t) => {
+      if (dirUnionFilter !== 'all' && t.unionId !== dirUnionFilter) return false;
+      if (dirSchoolFilter !== 'all' && t.schoolId !== dirSchoolFilter) return false;
+      if (dirStatusFilter === 'active' && t.isBlocked) return false;
+      if (dirStatusFilter === 'blocked' && !t.isBlocked) return false;
+      if (q) {
+        const hay = `${t.name} ${t.phone} ${t.schoolName} ${t.unionName} ${t.designation} ${t.bloodGroup || ''} ${t.gender || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [approvedTeachersAll, dirUnionFilter, dirSchoolFilter, dirStatusFilter, dirSearch, searchQuery]);
+
+  const exportApprovedTeachersCsv = () => {
+    if (filteredDirectoryTeachers.length === 0) {
+      onToast('error', 'ডাউনলোড করার জন্য কোনো অনুমোদিত শিক্ষক নেই।');
+      return;
+    }
+    const headers = [
+      'ক্রম',
+      'শিক্ষকের নাম',
+      'পদবী',
+      'গীতা স্কুল',
+      'ইউনিয়ন',
+      'মোবাইল নাম্বার',
+      'লিঙ্গ',
+      'রক্তের গ্রুপ',
+      'অবস্থা',
+      'অনুমোদনের তারিখ',
+    ];
+    const rows = filteredDirectoryTeachers.map((t, idx) => [
+      idx + 1,
+      t.name,
+      t.designation || 'গীতা শিক্ষক',
+      t.schoolName,
+      t.unionName,
+      t.phone,
+      t.gender || '-',
+      t.bloodGroup || '-',
+      t.isBlocked ? 'ব্লকড' : 'সক্রিয়',
+      new Date(t.approvedAt || t.createdAt).toLocaleDateString('bn-BD'),
+    ]);
+    const csv =
+      '\uFEFF' +
+      [headers, ...rows]
+        .map((line) => line.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bagishik-approved-teachers-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast('success', 'অনুমোদিত শিক্ষক তালিকা CSV ডাউনলোড হয়েছে!');
+  };
 
   const handleUpdateTeacherStatus = async (
     id: string,
@@ -520,10 +676,35 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const handleDeleteAttendanceRecord = async (recordId: string) => {
     try {
       await apiFetch(`/api/main-admin/attendance/records/${recordId}`, { method: 'DELETE' });
-      onToast('success', 'উপস্থিতি এন্ট্রি মুছে ফেলা হয়েছে।');
+      clearAttendanceClientCache();
+      onToast('success', 'উপস্থিতি এন্ট্রি চিরতরে মুছে ফেলা হয়েছে।');
       await Promise.all([loadAttendance(), onRefreshOverview()]);
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    }
+  };
+
+  const handleDeleteMonthAttendance = async () => {
+    setDeletingMonth(true);
+    try {
+      const params = new URLSearchParams({ month: monthKey });
+      if (attUnionFilter) params.set('unionId', attUnionFilter);
+      if (attSchoolFilter) params.set('schoolId', attSchoolFilter);
+      const res = await apiFetch<{ ok: boolean; deletedCount: number }>(
+        `/api/main-admin/attendance/month?${params.toString()}`,
+        { method: 'DELETE' }
+      );
+      clearAttendanceClientCache();
+      setShowDeleteMonthConfirm(false);
+      onToast(
+        'success',
+        `${formatBengaliMonthTitle(monthKey)} মাসের ${res.deletedCount}টি উপস্থিতি রেকর্ড চিরতরে ডিলিট হয়েছে।`
+      );
+      await Promise.all([loadAttendance(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'মাসের উপস্থিতি ডিলিট ব্যর্থ হয়েছে।');
+    } finally {
+      setDeletingMonth(false);
     }
   };
 
@@ -1377,6 +1558,576 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   }
 
   // ============================================================================
+  // RENDER MODE 1B: APPROVED TEACHERS DIRECTORY ("শিক্ষক")
+  // ============================================================================
+  if (mode === 'directory') {
+    return (
+      <div className="space-y-4">
+        {/* 4 KPI Summary Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-slate-500">মোট অনুমোদিত শিক্ষক</p>
+              <p className="text-2xl font-bold mt-1 font-mono tabular-nums text-[#6D4AFF]">
+                {dirStats.total} জন
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#6D4AFF]/10 text-[#6D4AFF] flex items-center justify-center shrink-0">
+              <GraduationCap className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-slate-500">সক্রিয় শিক্ষক</p>
+              <p className="text-2xl font-bold mt-1 font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {dirStats.activeCount} জন
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <UserCheck className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-slate-500">যুক্ত গীতা স্কুল</p>
+              <p className="text-2xl font-bold mt-1 font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                {dirStats.distinctSchools} টি
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <School className="w-5 h-5" />
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-slate-500">যুক্ত ইউনিয়ন</p>
+              <p className="text-2xl font-bold mt-1 font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                {dirStats.distinctUnions} / {unions.length} টি
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+          </div>
+        </div>
+
+        {/* Union Breakdown Quick Filter Strip */}
+        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-4 shadow-xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-[#6D4AFF]" />
+              <span>ইউনিয়ন ভিত্তিক অনুমোদিত শিক্ষকের সংখ্যা</span>
+            </p>
+            {dirUnionFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDirUnionFilter('all');
+                  setDirSchoolFilter('all');
+                }}
+                className="text-[11px] font-semibold text-[#6D4AFF] hover:underline cursor-pointer"
+              >
+                সকল ইউনিয়ন দেখুন
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDirUnionFilter('all');
+                setDirSchoolFilter('all');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                dirUnionFilter === 'all'
+                  ? 'bg-[#6D4AFF] text-white border-[#6D4AFF] shadow-xs'
+                  : 'bg-slate-50 dark:bg-[#0D101B] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-[#6D4AFF]/50'
+              }`}
+            >
+              সকল ({approvedTeachersAll.length} জন)
+            </button>
+            {dirUnionBreakdown.map((u) => {
+              const selected = dirUnionFilter === u.unionId;
+              return (
+                <button
+                  key={u.unionId}
+                  type="button"
+                  onClick={() => {
+                    setDirUnionFilter(selected ? 'all' : u.unionId);
+                    setDirSchoolFilter('all');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                    selected
+                      ? 'bg-[#6D4AFF] text-white border-[#6D4AFF] shadow-xs font-semibold'
+                      : u.count > 0
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-slate-700 dark:text-slate-200 border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400'
+                      : 'bg-slate-50 dark:bg-[#0D101B] text-slate-400 dark:text-slate-500 border-slate-200/70 dark:border-slate-800'
+                  }`}
+                >
+                  <span className="truncate max-w-[180px]">{u.unionName}</span>
+                  <span
+                    className={`font-mono tabular-nums font-bold px-1.5 py-0.2 rounded-md text-[11px] ${
+                      selected
+                        ? 'bg-white/20 text-white'
+                        : u.count > 0
+                        ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200/60 dark:bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {u.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Filter & Export Controls */}
+        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold">অনুমোদিত গীতা শিক্ষক ডিরেক্টরি</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                অ্যাটেনডেন্স অ্যাপে নিবন্ধন ও অনুমোদনের পর সকল শিক্ষকের স্কুল, ইউনিয়ন ও বিস্তারিত প্রোফাইল এখানে সংরক্ষিত থাকে।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void loadTeachers()}
+                className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${teachersLoading ? 'animate-spin' : ''}`} />
+                <span>রিফ্রেশ</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportApprovedTeachersCsv}
+                className="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Excel / CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddTeacher((v) => !v)}
+                className="min-h-[38px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#6D4AFF] to-[#8B5CF6] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                {showAddTeacher ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                <span>{showAddTeacher ? 'ফর্ম বন্ধ' : 'নতুন শিক্ষক যোগ'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={dirSearch}
+                onChange={(e) => setDirSearch(e.target.value)}
+                placeholder="নাম, মোবাইল, স্কুল বা রক্তের গ্রুপ..."
+                className="w-full min-h-[40px] pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              />
+            </div>
+
+            <select
+              value={dirUnionFilter}
+              onChange={(e) => {
+                setDirUnionFilter(e.target.value);
+                setDirSchoolFilter('all');
+              }}
+              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+            >
+              <option value="all">সকল ১৩টি ইউনিয়ন ({approvedTeachersAll.length} জন)</option>
+              {dirUnionBreakdown.map((u) => (
+                <option key={u.unionId} value={u.unionId}>
+                  {u.unionName} ({u.count} জন)
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={dirSchoolFilter}
+              onChange={(e) => setDirSchoolFilter(e.target.value)}
+              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+            >
+              <option value="all">সকল গীতা স্কুল ({dirAvailableSchools.length}টি)</option>
+              {dirAvailableSchools.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.schoolName} ({sc.teacherCount} জন)
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={dirStatusFilter}
+              onChange={(e) => setDirStatusFilter(e.target.value as 'all' | 'active' | 'blocked')}
+              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+            >
+              <option value="all">সকল অবস্থা ({approvedTeachersAll.length})</option>
+              <option value="active">সক্রিয় ({dirStats.activeCount})</option>
+              <option value="blocked">
+                ব্লকড ({Math.max(0, approvedTeachersAll.length - dirStats.activeCount)})
+              </option>
+            </select>
+          </div>
+
+          {showAddTeacher && (
+            <form
+              onSubmit={handleCreateTeacher}
+              className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+            >
+              <select
+                value={newTeacher.unionId}
+                onChange={(e) => setNewTeacher({ ...newTeacher, unionId: e.target.value })}
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              >
+                {unions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={newTeacher.schoolId}
+                onChange={(e) => setNewTeacher({ ...newTeacher, schoolId: e.target.value })}
+                required
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              >
+                {filteredTeacherSchools.length === 0 ? (
+                  <option value="">এই ইউনিয়নে কোনো স্কুল নেই</option>
+                ) : (
+                  filteredTeacherSchools.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.schoolName}
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <input
+                type="text"
+                value={newTeacher.name}
+                onChange={(e) => setNewTeacher({ ...newTeacher, name: e.target.value })}
+                required
+                placeholder="শিক্ষকের পূর্ণ নাম"
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              />
+
+              <input
+                type="text"
+                value={newTeacher.designation}
+                onChange={(e) => setNewTeacher({ ...newTeacher, designation: e.target.value })}
+                placeholder="পদবী (যেমন: গীতা শিক্ষক)"
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              />
+
+              <input
+                type="tel"
+                value={newTeacher.phone}
+                onChange={(e) => setNewTeacher({ ...newTeacher, phone: e.target.value })}
+                required
+                placeholder="মোবাইল নাম্বার"
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              />
+
+              <input
+                type="text"
+                value={newTeacher.password}
+                onChange={(e) => setNewTeacher({ ...newTeacher, password: e.target.value })}
+                placeholder="পাসওয়ার্ড (ঐচ্ছিক, ৬+ অক্ষর)"
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs"
+              />
+
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-3">
+                <label className="min-h-[40px] px-3.5 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 inline-flex items-center gap-2 text-xs cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-[#6D4AFF]" />
+                  <span>{newTeacher.photoUrl ? 'ছবি নির্বাচিত' : 'শিক্ষকের ছবি (ঐচ্ছিক)'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        const url = await readFileAsResizedDataUrl(f, 400, 0.84);
+                        setNewTeacher((prev) => ({ ...prev, photoUrl: url }));
+                      }
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={teacherBusyId === 'create' || filteredTeacherSchools.length === 0}
+                  className="min-h-[40px] px-5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {teacherBusyId === 'create' ? 'সেভ হচ্ছে...' : 'অনুমোদিত শিক্ষক হিসেবে সেভ করুন'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* Approved Teachers Table */}
+        {teachersLoading ? (
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-8 flex justify-center">
+            <div className="w-7 h-7 rounded-full border-4 border-[#6D4AFF] border-t-transparent animate-spin" />
+          </div>
+        ) : filteredDirectoryTeachers.length === 0 ? (
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 text-center space-y-2">
+            <GraduationCap className="w-8 h-8 text-slate-400 mx-auto" />
+            <p className="text-sm font-semibold">
+              {approvedTeachersAll.length === 0
+                ? 'এখনো কোনো শিক্ষক অ্যাকাউন্ট অনুমোদিত হয়নি।'
+                : 'নির্বাচিত ফিল্টারে কোনো অনুমোদিত শিক্ষক পাওয়া যায়নি।'}
+            </p>
+            <p className="text-xs text-slate-500">
+              অ্যাটেনডেন্স অ্যাপ থেকে নিবন্ধিত শিক্ষককে "শিক্ষক অনুমোদন" থেকে অনুমোদন করলেই এখানে সম্পূর্ণ তথ্য প্রদর্শিত হবে।
+            </p>
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 overflow-hidden shadow-xs">
+            <div className="px-5 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
+              <span>
+                প্রদর্শিত হচ্ছে <strong className="text-slate-800 dark:text-slate-100 font-mono">{filteredDirectoryTeachers.length}</strong> জন অনুমোদিত শিক্ষক
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D101B] text-slate-500 font-semibold">
+                    <th className="py-3 px-4">#</th>
+                    <th className="py-3 px-4">শিক্ষকের তথ্য</th>
+                    <th className="py-3 px-4">গীতা স্কুল ও ইউনিয়ন</th>
+                    <th className="py-3 px-4">যোগাযোগ ও পাসওয়ার্ড</th>
+                    <th className="py-3 px-4">অবস্থা ও তারিখ</th>
+                    <th className="py-3 px-4 text-right">ব্যবস্থাপনা</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {filteredDirectoryTeachers.map((t, idx) => {
+                    const revealed = Boolean(revealedIds[t.id]);
+                    return (
+                      <tr
+                        key={t.id}
+                        className="hover:bg-slate-50/60 dark:hover:bg-white/[0.02] transition-colors"
+                      >
+                        <td className="py-3 px-4 font-mono tabular-nums text-slate-400">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-3 min-w-[200px]">
+                            <SafeImage
+                              src={t.photoUrl}
+                              alt={t.name}
+                              className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 dark:text-white truncate">
+                                {t.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {t.designation || 'গীতা শিক্ষক'}
+                                {t.gender ? ` · ${t.gender}` : ''}
+                                {t.bloodGroup ? ` · রক্ত: ${t.bloodGroup}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 min-w-[220px]">
+                          <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            {t.schoolName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">{t.unionName}</p>
+                        </td>
+
+                        <td className="py-3 px-4 min-w-[210px]">
+                          <div className="flex items-center gap-1.5">
+                            <a
+                              href={`tel:${t.phone}`}
+                              className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-100 hover:text-[#6D4AFF] inline-flex items-center gap-1"
+                            >
+                              <Phone className="w-3 h-3 text-slate-400" />
+                              <span>{t.phone}</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await copyTextToClipboard(t.phone);
+                                if (ok) onToast('success', 'মোবাইল নাম্বার কপি হয়েছে!');
+                              }}
+                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer text-slate-400"
+                              title="মোবাইল নাম্বার কপি"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-1">
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {!t.hasPasswordSet && !t.passwordVisible
+                                ? 'অ্যাটেনডেন্স অ্যাপ Auth'
+                                : revealed
+                                ? t.passwordVisible || 'গোপন হ্যাশ সংরক্ষিত'
+                                : '••••••••'}
+                            </span>
+                            {t.passwordVisible && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedIds((p) => ({ ...p, [t.id]: !p[t.id] }))
+                                  }
+                                  className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  title={revealed ? 'লুকান' : 'দেখুন'}
+                                >
+                                  {revealed ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!t.passwordVisible) return;
+                                    const ok = await copyTextToClipboard(t.passwordVisible);
+                                    if (ok) {
+                                      setCopiedId(t.id);
+                                      setTimeout(() => setCopiedId(null), 1500);
+                                      onToast('success', 'পাসওয়ার্ড কপি হয়েছে!');
+                                    }
+                                  }}
+                                  className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                  title="পাসওয়ার্ড কপি"
+                                >
+                                  {copiedId === t.id ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPwdEditId(pwdEditId === t.id ? null : t.id);
+                                setPwdInput('');
+                              }}
+                              className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer text-[#6D4AFF]"
+                              title="নতুন পাসওয়ার্ড সেট করুন"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {pwdEditId === t.id && (
+                            <div className="flex items-center gap-1.5 mt-2">
+                              <input
+                                type="text"
+                                value={pwdInput}
+                                onChange={(e) => setPwdInput(e.target.value)}
+                                placeholder="নতুন পাসওয়ার্ড"
+                                className="w-32 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D101B] text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateTeacherStatus(t.id, { newPassword: pwdInput })
+                                }
+                                className="px-2 py-1 rounded-lg bg-[#6D4AFF] text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                সেভ
+                              </button>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div
+                            className={`font-semibold inline-flex items-center gap-1 ${
+                              t.isBlocked
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                t.isBlocked ? 'bg-rose-500' : 'bg-emerald-500'
+                              }`}
+                            />
+                            <span>{t.isBlocked ? 'ব্লকড' : 'সক্রিয় ও অনুমোদিত'}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                            {new Date(t.approvedAt || t.createdAt).toLocaleDateString('bn-BD')}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={teacherBusyId === t.id}
+                              onClick={() =>
+                                handleUpdateTeacherStatus(t.id, { isBlocked: !t.isBlocked })
+                              }
+                              className={`px-2.5 py-1.5 rounded-lg border font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                t.isBlocked
+                                  ? 'border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300'
+                                  : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              <span>{t.isBlocked ? 'আনব্লক' : 'ব্লক'}</span>
+                            </button>
+
+                            {deleteTeacherConfirmId === t.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTeacher(t.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                                >
+                                  নিশ্চিত?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTeacherConfirmId(null)}
+                                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                                >
+                                  না
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTeacherConfirmId(t.id)}
+                                className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                title="ডিলিট"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
   // RENDER MODE 2: ATTENDANCE MATRIX & MONTHLY SHEET DOWNLOAD
   // ============================================================================
   return (
@@ -1455,6 +2206,15 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>Excel / CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDeleteMonthConfirm(true)}
+              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="নির্বাচিত মাসের উপস্থিতি চিরতরে ডিলিট করুন"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>মাসের উপস্থিতি ডিলিট</span>
             </button>
           </div>
         </div>
@@ -1805,16 +2565,115 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       )}
       </AnimatePresence>
 
-      {/* Shared Attendance App Integration Summary Card */}
-      <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs space-y-2">
-        <h3 className="text-sm font-bold">দ্বিতীয় অ্যাটেনডেন্স ওয়েব অ্যাপের সাথে শেয়ার্ড Supabase সংযোগ</h3>
-        <p className="text-xs text-slate-500 leading-relaxed">
-          আপনার তৈরি অ্যাটেনডেন্স অ্যাপে একই <code className="font-mono text-[#6D4AFF]">SUPABASE_URL</code> ও <code className="font-mono text-[#6D4AFF]">SUPABASE_SERVICE_ROLE_KEY</code> ব্যবহার করে মূল ডাটাবেজের{' '}
-          <code className="font-mono">unions</code>, <code className="font-mono">union_schools</code> এবং <code className="font-mono">school_students</code> টেবিল থেকে স্কুল ও শিক্ষার্থী পড়ুন এবং{' '}
-          <code className="font-mono">attendance_teachers</code> (<code className="font-mono">approval_status = &apos;approved&apos;</code> চেকসহ লগইন) ও{' '}
-          <code className="font-mono">student_attendance</code> টেবিলে হাজিরা সেভ করুন। (অনুমোদিত শিক্ষক: {attTeachers.filter((t) => t.approvalStatus === 'approved').length} জন)
-        </p>
+      {/* Archive Protection & Shared Attendance App Integration Card */}
+      <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-5 shadow-xs space-y-3">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <div className="space-y-1 flex-1 min-w-0">
+            <h3 className="text-sm font-bold">স্থায়ী উপস্থিতি আর্কাইভ ও অ্যাটেনডেন্স অ্যাপ সংযোগ</h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              কোনো শিক্ষক অ্যাটেনডেন্স অ্যাপ থেকে যেকোনো মাসের উপস্থিতি ডিলিট করলেও তা এই মেইন এডমিন প্যানেলে সংরক্ষিত থাকবে। শুধুমাত্র মেইন এডমিন{' '}
+              <strong className="text-rose-600 dark:text-rose-400">“মাসের উপস্থিতি ডিলিট”</strong> বা একক এন্ট্রি ডিলিট করলে তবেই তা চিরতরে মুছে যাবে। (অনুমোদিত শিক্ষক:{' '}
+              {attTeachers.filter((t) => t.approvalStatus === 'approved').length} জন)
+            </p>
+          </div>
+        </div>
+
+        {!archiveTableReady && (
+          <div className="rounded-xl border border-amber-300/80 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                সতর্কতা: Supabase-এ স্থায়ী আর্কাইভ টেবিল (<code className="font-mono">admin_attendance_archive</code>) এখনো তৈরি করা হয়নি। Supabase SQL Editor-এ নিচের SQL কোডটি রান করুন:
+              </p>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextToClipboard(ARCHIVE_TABLE_SQL);
+                  if (ok) {
+                    setArchiveSqlCopied(true);
+                    setTimeout(() => setArchiveSqlCopied(false), 1800);
+                    onToast('success', 'Archive SQL কোড কপি হয়েছে!');
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                {archiveSqlCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{archiveSqlCopied ? 'কপি হয়েছে' : 'SQL কপি করুন'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Permanent Monthly Attendance Delete Confirmation Modal */}
+      {showDeleteMonthConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm p-4 flex items-center justify-center">
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  মাসের উপস্থিতি চিরতরে ডিলিট করবেন?
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  এই কাজটি করলে নির্বাচিত মাসের সকল উপস্থিতি মেইন এডমিন প্যানেল ও মূল ডাটাবেজ থেকে চিরতরে ডিলিট হয়ে যাবে এবং আর ফিরে পাওয়া যাবে না।
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">মাস:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-100">
+                  {formatBengaliMonthTitle(monthKey)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">ইউনিয়ন:</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {attUnionFilter ? unionNameMap.get(attUnionFilter) || attUnionFilter : 'সকল ১৩টি ইউনিয়ন'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">গীতা স্কুল:</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {attSchoolFilter
+                    ? schoolMap.get(attSchoolFilter)?.schoolName || attSchoolFilter
+                    : 'সকল গীতা স্কুল'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">উপস্থিতি এন্ট্রি:</span>
+                <span className="font-mono font-bold text-rose-600">{attRecords.length} টি</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingMonth}
+                onClick={() => setShowDeleteMonthConfirm(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={deletingMonth}
+                onClick={() => void handleDeleteMonthAttendance()}
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingMonth ? 'ডিলিট হচ্ছে...' : 'চিরতরে ডিলিট করুন'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Monthly Sheet Preview Modal */}
       {previewDataUrl && (

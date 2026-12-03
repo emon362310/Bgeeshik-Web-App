@@ -2752,6 +2752,7 @@ export function createApiApp(): Express {
       students: filteredStudents,
       records: filteredRecords,
       teachers: state.attendanceTeachers.map((t) => store.sanitizeAttendanceTeacher(t)),
+      archiveTableReady: store.isArchiveTableAvailable() !== false,
     });
   });
 
@@ -2821,20 +2822,49 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/main-admin/attendance/records/:id', requireMainAdminAuth, async (req, res) => {
-    const state = store.getState();
-    const idx = state.attendanceRecords.findIndex((r) => r.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ error: 'উপস্থিতি রেকর্ড পাওয়া যায়নি।' });
-      return;
-    }
-    const supaRes = await store.deleteAttendanceRecordInSupabase(req.params.id);
+    const supaRes = await store.deleteAttendanceRecordPermanently(req.params.id);
     if (!supaRes.ok) {
       res.status(500).json({ error: supaRes.error || 'Supabase থেকে উপস্থিতি রেকর্ড মুছে ফেলা যায়নি।' });
       return;
     }
-    state.attendanceRecords.splice(idx, 1);
-    store.persist();
     res.json({ ok: true });
+  });
+
+  app.delete('/api/main-admin/attendance/month', requireMainAdminAuth, async (req, res) => {
+    const month =
+      typeof req.query.month === 'string'
+        ? req.query.month.trim()
+        : typeof req.body?.month === 'string'
+        ? req.body.month.trim()
+        : '';
+    const unionId =
+      typeof req.query.unionId === 'string'
+        ? req.query.unionId.trim()
+        : typeof req.body?.unionId === 'string'
+        ? req.body.unionId.trim()
+        : '';
+    const schoolId =
+      typeof req.query.schoolId === 'string'
+        ? req.query.schoolId.trim()
+        : typeof req.body?.schoolId === 'string'
+        ? req.body.schoolId.trim()
+        : '';
+
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      res.status(400).json({ error: 'সঠিক মাস (YYYY-MM) নির্বাচন করুন।' });
+      return;
+    }
+
+    const delRes = await store.deleteAttendanceMonthPermanently({
+      month,
+      unionId: unionId || undefined,
+      schoolId: schoolId || undefined,
+    });
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'মাসের উপস্থিতি ডিলিট করা যায়নি।' });
+      return;
+    }
+    res.json({ ok: true, deletedCount: delRes.deletedCount });
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

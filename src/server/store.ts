@@ -279,6 +279,11 @@ class BagishikStore {
   private activeOverviewPromise: Promise<Record<string, unknown>> | null = null;
   private pendingSync: Promise<unknown> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
+  private archiveTableAvailable: boolean | null = null;
+
+  public isArchiveTableAvailable(): boolean | null {
+    return this.archiveTableAvailable;
+  }
 
   constructor() {
     try {
@@ -820,6 +825,7 @@ class BagishikStore {
         teacherApprovalsRes,
         attSessionsRes,
         attRecordsRes,
+        attArchiveRes,
       ] = await Promise.all([
         client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
         client.from('unions').select('*').order('serial_no', { ascending: true }),
@@ -841,6 +847,7 @@ class BagishikStore {
         client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
         client.from('attendance_sessions').select('*'),
         client.from('attendance_records').select('*'),
+        client.from('admin_attendance_archive').select('*'),
       ]);
 
       if (unionsRes.error || usersRes.error) {
@@ -858,6 +865,10 @@ class BagishikStore {
       const remoteTeacherApprovals = teacherApprovalsRes.error ? [] : teacherApprovalsRes.data || [];
       const remoteAttSessions = attSessionsRes.error ? [] : attSessionsRes.data || [];
       const remoteAttRecords = attRecordsRes.error ? null : attRecordsRes.data || [];
+      this.archiveTableAvailable = !attArchiveRes.error;
+      const remoteArchiveRecords = !attArchiveRes.error && Array.isArray(attArchiveRes.data)
+        ? this.mapArchiveRowsToRecords(attArchiveRes.data)
+        : [];
 
       const remoteHasUserData =
         remoteUsers.length > 0 ||
@@ -1065,20 +1076,48 @@ class BagishikStore {
             remoteAttTeachers !== null
               ? this.mapSupabaseTeachers(remoteAttTeachers, remoteTeacherApprovals)
               : this.state.attendanceTeachers,
-          attendanceRecords:
-            remoteAttRecords !== null
-              ? this.mapSupabaseAttendanceRecords(
-                  remoteAttRecords,
-                  remoteAttSessions,
-                  remoteAttTeachers || [],
-                  (studentsRes.data || []).map((st: Record<string, unknown>) => ({
-                    id: String(st.id),
-                    unionId: String(st.union_id),
-                    schoolId: String(st.school_id),
-                  }))
-                )
-              : this.state.attendanceRecords,
+          attendanceRecords: (() => {
+            const validIds = new Set(
+              (studentsRes.data || []).map((st: Record<string, unknown>) => String(st.id))
+            );
+            const liveMapped =
+              remoteAttRecords !== null
+                ? this.mapSupabaseAttendanceRecords(
+                    remoteAttRecords,
+                    remoteAttSessions,
+                    remoteAttTeachers || [],
+                    (studentsRes.data || []).map((st: Record<string, unknown>) => ({
+                      id: String(st.id),
+                      unionId: String(st.union_id),
+                      schoolId: String(st.school_id),
+                    }))
+                  )
+                : [];
+            const archivedPool = this.mergeAttendanceRecords(
+              this.state.attendanceRecords,
+              remoteArchiveRecords,
+              validIds.size > 0 ? validIds : undefined
+            );
+            return this.mergeAttendanceRecords(
+              archivedPool,
+              liveMapped,
+              validIds.size > 0 ? validIds : undefined
+            );
+          })(),
         };
+        if (this.archiveTableAvailable && remoteAttRecords && remoteAttRecords.length > 0) {
+          const liveForArchive = this.mapSupabaseAttendanceRecords(
+            remoteAttRecords,
+            remoteAttSessions,
+            remoteAttTeachers || [],
+            (studentsRes.data || []).map((st: Record<string, unknown>) => ({
+              id: String(st.id),
+              unionId: String(st.union_id),
+              schoolId: String(st.school_id),
+            }))
+          );
+          void this.syncLiveRecordsToArchive(liveForArchive);
+        }
         const adminUnionIds = new Set(
           this.state.users
             .filter((u) => u.role === 'union_admin')
@@ -1251,6 +1290,85 @@ class BagishikStore {
     });
   }
 
+  private mapArchiveRowsToRecords(
+    rows: Array<Record<string, unknown>>
+  ): StudentAttendanceRecord[] {
+    return rows.map((r) => {
+      const rawStatus = String(r.status || 'present').trim().toLowerCase();
+      const status: AttendanceStatus =
+        rawStatus === 'absent' || rawStatus === 'late' || rawStatus === 'leave'
+          ? (rawStatus as AttendanceStatus)
+          : 'present';
+      const createdAt = String(r.created_at || new Date().toISOString());
+      return {
+        id: String(r.id),
+        sessionId: r.session_id ? String(r.session_id) : null,
+        unionId: String(r.union_id || ''),
+        schoolId: String(r.school_id || ''),
+        studentId: String(r.student_id || ''),
+        teacherId: r.teacher_id ? String(r.teacher_id) : null,
+        teacherName: String(r.teacher_name || ''),
+        attendanceDate: String(r.attendance_date || '').slice(0, 10),
+        status,
+        remarks: String(r.remarks || ''),
+        createdAt,
+        updatedAt: String(r.updated_at || createdAt),
+      };
+    });
+  }
+
+  private mergeAttendanceRecords(
+    base: StudentAttendanceRecord[],
+    incoming: StudentAttendanceRecord[],
+    validStudentIds?: Set<string>
+  ): StudentAttendanceRecord[] {
+    const byKey = new Map<string, StudentAttendanceRecord>();
+    const addRecord = (rec: StudentAttendanceRecord) => {
+      if (!rec.studentId || !rec.attendanceDate) return;
+      if (validStudentIds && !validStudentIds.has(rec.studentId)) return;
+      byKey.set(`${rec.studentId}__${rec.attendanceDate}`, rec);
+    };
+    for (const r of base) addRecord(r);
+    for (const r of incoming) addRecord(r);
+    return Array.from(byKey.values());
+  }
+
+  private async syncLiveRecordsToArchive(
+    records: StudentAttendanceRecord[]
+  ): Promise<void> {
+    if (!this.supabase || this.archiveTableAvailable === false || records.length === 0) return;
+    const validRecords = records.filter(
+      (r) => r.id && r.unionId && r.schoolId && r.studentId && /^\d{4}-\d{2}-\d{2}$/.test(r.attendanceDate)
+    );
+    if (validRecords.length === 0) return;
+    const chunkSize = 200;
+    for (let i = 0; i < validRecords.length; i += chunkSize) {
+      const chunk = validRecords.slice(i, i + chunkSize).map((r) => ({
+        id: r.id,
+        session_id: r.sessionId || null,
+        union_id: r.unionId,
+        school_id: r.schoolId,
+        student_id: r.studentId,
+        teacher_id: r.teacherId || null,
+        teacher_name: r.teacherName || '',
+        attendance_date: r.attendanceDate,
+        status: r.status,
+        remarks: r.remarks || '',
+        created_at: r.createdAt || new Date().toISOString(),
+        updated_at: r.updatedAt || new Date().toISOString(),
+      }));
+      const { error } = await this.supabase
+        .from('admin_attendance_archive')
+        .upsert(chunk, { onConflict: 'student_id,attendance_date' });
+      if (error) {
+        if (/admin_attendance_archive/i.test(error.message)) {
+          this.archiveTableAvailable = false;
+        }
+        break;
+      }
+    }
+  }
+
   // Pull fresh teachers, approvals, unions & schools (for Teacher Approvals page — skips all heavy tables)
   public async pullAttendanceTeachersReady(): Promise<void> {
     if (!this.supabase) return;
@@ -1302,21 +1420,22 @@ class BagishikStore {
     });
   }
 
-  // Pull fresh teachers, schools, lightweight students & attendance records (skips base64 photos & unrelated tables)
+  // Pull fresh teachers, schools, lightweight students & attendance records (preserving archived attendance even if deleted in Attendance App)
   public async pullAttendanceFromSupabase(): Promise<void> {
     if (!this.supabase) return;
     await this.flushSync();
     const run = async () => {
       const client = this.supabase!;
-      const [unionsRes, schoolsRes, studentsRes, teachersRes, approvalsRes, sessionsRes, recordsRes] =
+      const [unionsRes, schoolsRes, studentsRes, teachersRes, approvalsRes, sessionsRes, recordsRes, archiveRes] =
         await Promise.all([
           client.from('unions').select('*').order('serial_no', { ascending: true }),
           client.from('union_schools').select('id, union_id, school_name, teacher_one, teacher_two, address, created_at'),
           client.from('school_students').select('id, union_id, school_id, name, class_name, guardian_phone, created_at'),
-          client.from('attendance_teachers').select('id, union_id, school_id, full_name, display_name, phone_number, phone, designation, gender, blood_group, approval_status, is_blocked, approved_at, created_at'),
+          client.from('attendance_teachers').select('*'),
           client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
           client.from('attendance_sessions').select('*'),
           client.from('attendance_records').select('*'),
+          client.from('admin_attendance_archive').select('*'),
         ]);
 
       if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
@@ -1367,19 +1486,46 @@ class BagishikStore {
           photoUrl: t.photoUrl || existingPhotoById.get(t.id) || '',
         }));
       }
-      if (!recordsRes.error && Array.isArray(recordsRes.data)) {
-        const sessionRows = !sessionsRes.error && Array.isArray(sessionsRes.data) ? sessionsRes.data : [];
-        this.state.attendanceRecords = this.mapSupabaseAttendanceRecords(
-          recordsRes.data,
-          sessionRows,
-          teacherRows,
-          studentHints.map((st) => ({
-            id: st.id,
-            unionId: st.unionId,
-            schoolId: st.schoolId,
-          }))
-        );
+
+      this.archiveTableAvailable = !archiveRes.error;
+      const archivedFromDb =
+        !archiveRes.error && Array.isArray(archiveRes.data)
+          ? this.mapArchiveRowsToRecords(archiveRes.data)
+          : [];
+      const validStudentIds =
+        !studentsRes.error && Array.isArray(studentsRes.data)
+          ? new Set(studentHints.map((st) => st.id))
+          : undefined;
+
+      const liveRecords =
+        !recordsRes.error && Array.isArray(recordsRes.data)
+          ? this.mapSupabaseAttendanceRecords(
+              recordsRes.data,
+              !sessionsRes.error && Array.isArray(sessionsRes.data) ? sessionsRes.data : [],
+              teacherRows,
+              studentHints.map((st) => ({
+                id: st.id,
+                unionId: st.unionId,
+                schoolId: st.schoolId,
+              }))
+            )
+          : [];
+
+      if (this.archiveTableAvailable && liveRecords.length > 0) {
+        await this.syncLiveRecordsToArchive(liveRecords);
       }
+
+      const archivedPool = this.mergeAttendanceRecords(
+        this.state.attendanceRecords,
+        archivedFromDb,
+        validStudentIds
+      );
+      this.state.attendanceRecords = this.mergeAttendanceRecords(
+        archivedPool,
+        liveRecords,
+        validStudentIds
+      );
+
       // Keep student hints ready in memory if state had none (e.g. cold serverless instance)
       if (!studentsRes.error && Array.isArray(studentsRes.data)) {
         const existingPhotoByStudent = new Map(this.state.students.map((st) => [st.id, st.photoUrl]));
@@ -1388,6 +1534,7 @@ class BagishikStore {
           photoUrl: existingPhotoByStudent.get(st.id) || '',
         }));
       }
+      this.saveLocalOnly();
     };
     await Promise.race([
       run(),
@@ -1572,6 +1719,26 @@ class BagishikStore {
         .update({ attendance_status: params.status })
         .eq('id', recId);
       if (updErr) return { ok: false, error: updErr.message };
+      if (this.archiveTableAvailable !== false) {
+        await client
+          .from('admin_attendance_archive')
+          .upsert(
+            {
+              id: recId,
+              session_id: sessionId,
+              union_id: params.unionId,
+              school_id: params.schoolId,
+              student_id: params.studentId,
+              teacher_id: fallbackTeacherId,
+              teacher_name: 'মেইন এডমিন',
+              attendance_date: params.attendanceDate,
+              status: params.status,
+              remarks: '',
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'student_id,attendance_date' }
+          );
+      }
       return { ok: true, recordId: recId, sessionId };
     }
 
@@ -1595,16 +1762,164 @@ class BagishikStore {
         error: recInsertErr?.message || 'অ্যাটেনডেন্স রেকর্ড সংরক্ষণ করা যায়নি।',
       };
     }
-    return { ok: true, recordId: String(createdRec.id), sessionId };
+    const createdId = String(createdRec.id);
+    if (this.archiveTableAvailable !== false) {
+      const now = new Date().toISOString();
+      await client
+        .from('admin_attendance_archive')
+        .upsert(
+          {
+            id: createdId,
+            session_id: sessionId,
+            union_id: params.unionId,
+            school_id: params.schoolId,
+            student_id: params.studentId,
+            teacher_id: fallbackTeacherId,
+            teacher_name: 'মেইন এডমিন',
+            attendance_date: params.attendanceDate,
+            status: params.status,
+            remarks: '',
+            created_at: now,
+            updated_at: now,
+          },
+          { onConflict: 'student_id,attendance_date' }
+        );
+    }
+    return { ok: true, recordId: createdId, sessionId };
   }
 
-  public async deleteAttendanceRecordInSupabase(
+  public async deleteAttendanceRecordPermanently(
     recordId: string
   ): Promise<{ ok: boolean; error?: string }> {
-    if (!this.supabase) return { ok: true };
-    const { error } = await this.supabase.from('attendance_records').delete().eq('id', recordId);
-    if (error) return { ok: false, error: error.message };
+    const existing = this.state.attendanceRecords.find((r) => r.id === recordId);
+
+    if (this.supabase) {
+      const { error } = await this.supabase.from('attendance_records').delete().eq('id', recordId);
+      if (error) return { ok: false, error: error.message };
+
+      if (existing && existing.sessionId) {
+        await this.supabase
+          .from('attendance_records')
+          .delete()
+          .eq('student_id', existing.studentId)
+          .eq('session_id', existing.sessionId);
+      }
+
+      if (this.archiveTableAvailable !== false) {
+        const archiveDel = await this.supabase
+          .from('admin_attendance_archive')
+          .delete()
+          .eq('id', recordId);
+        if (archiveDel.error && /admin_attendance_archive/i.test(archiveDel.error.message)) {
+          this.archiveTableAvailable = false;
+        } else if (existing) {
+          await this.supabase
+            .from('admin_attendance_archive')
+            .delete()
+            .eq('student_id', existing.studentId)
+            .eq('attendance_date', existing.attendanceDate);
+        }
+      }
+    }
+
+    this.state.attendanceRecords = this.state.attendanceRecords.filter((r) => r.id !== recordId);
+    this.saveLocalOnly();
     return { ok: true };
+  }
+
+  public async deleteAttendanceMonthPermanently(params: {
+    month: string;
+    unionId?: string;
+    schoolId?: string;
+  }): Promise<{ ok: boolean; deletedCount: number; error?: string }> {
+    const cleanMonth = params.month.trim();
+    if (!/^\d{4}-\d{2}$/.test(cleanMonth)) {
+      return { ok: false, deletedCount: 0, error: 'সঠিক মাস (YYYY-MM) নির্বাচন করুন।' };
+    }
+    const [yearStr, monthStr] = cleanMonth.split('-');
+    const yearNum = Number(yearStr);
+    const monthNum = Number(monthStr);
+    const lastDay = new Date(yearNum, monthNum, 0).getDate();
+    const startDate = `${cleanMonth}-01`;
+    const endDate = `${cleanMonth}-${String(lastDay).padStart(2, '0')}`;
+    const unionId = params.unionId?.trim() || '';
+    const schoolId = params.schoolId?.trim() || '';
+
+    let supaDeleted = 0;
+
+    if (this.supabase) {
+      const client = this.supabase;
+      let sessQuery = client
+        .from('attendance_sessions')
+        .select('id')
+        .gte('attendance_date', startDate)
+        .lte('attendance_date', endDate);
+      if (unionId) sessQuery = sessQuery.eq('union_id', unionId);
+      if (schoolId) sessQuery = sessQuery.eq('school_id', schoolId);
+
+      const { data: sessRows, error: sessErr } = await sessQuery;
+      if (sessErr) {
+        return { ok: false, deletedCount: 0, error: sessErr.message };
+      }
+
+      const sessionIds = Array.isArray(sessRows)
+        ? sessRows.map((s: { id: string }) => String(s.id))
+        : [];
+
+      const chunkSize = 100;
+      for (let i = 0; i < sessionIds.length; i += chunkSize) {
+        const batchIds = sessionIds.slice(i, i + chunkSize);
+        const { data: delRecs, error: recDelErr } = await client
+          .from('attendance_records')
+          .delete()
+          .in('session_id', batchIds)
+          .select('id');
+        if (recDelErr) {
+          return { ok: false, deletedCount: 0, error: recDelErr.message };
+        }
+        supaDeleted += Array.isArray(delRecs) ? delRecs.length : 0;
+
+        const { error: sessDelErr } = await client
+          .from('attendance_sessions')
+          .delete()
+          .in('id', batchIds);
+        if (sessDelErr) {
+          return { ok: false, deletedCount: 0, error: sessDelErr.message };
+        }
+      }
+
+      if (this.archiveTableAvailable !== false) {
+        let archQuery = client
+          .from('admin_attendance_archive')
+          .delete()
+          .gte('attendance_date', startDate)
+          .lte('attendance_date', endDate);
+        if (unionId) archQuery = archQuery.eq('union_id', unionId);
+        if (schoolId) archQuery = archQuery.eq('school_id', schoolId);
+        const { data: archDeleted, error: archErr } = await archQuery.select('id');
+        if (archErr) {
+          if (/admin_attendance_archive/i.test(archErr.message)) {
+            this.archiveTableAvailable = false;
+          } else {
+            return { ok: false, deletedCount: 0, error: archErr.message };
+          }
+        } else if (Array.isArray(archDeleted)) {
+          supaDeleted = Math.max(supaDeleted, archDeleted.length);
+        }
+      }
+    }
+
+    const beforeCount = this.state.attendanceRecords.length;
+    this.state.attendanceRecords = this.state.attendanceRecords.filter((r) => {
+      if (!r.attendanceDate.startsWith(cleanMonth)) return true;
+      if (unionId && r.unionId !== unionId) return true;
+      if (schoolId && r.schoolId !== schoolId) return true;
+      return false;
+    });
+    const localDeleted = beforeCount - this.state.attendanceRecords.length;
+    this.saveLocalOnly();
+
+    return { ok: true, deletedCount: Math.max(localDeleted, supaDeleted) };
   }
 
   public async testSupabaseTables(): Promise<{
@@ -1850,6 +2165,9 @@ class BagishikStore {
     if (studentIds.length > 0) {
       await client.from('attendance_records').delete().in('student_id', studentIds);
     }
+    if (this.archiveTableAvailable !== false) {
+      await client.from('admin_attendance_archive').delete().eq('school_id', schoolId);
+    }
     await client.from('attendance_sessions').delete().eq('school_id', schoolId);
 
     const { data: remoteTeachers } = await client
@@ -1983,6 +2301,9 @@ class BagishikStore {
       }
       if (studentIds.length > 0) {
         await client.from('attendance_records').delete().in('student_id', studentIds);
+      }
+      if (this.archiveTableAvailable !== false) {
+        await client.from('admin_attendance_archive').delete().eq('union_id', unionId);
       }
       await client.from('attendance_sessions').delete().eq('union_id', unionId);
 
@@ -2730,6 +3051,9 @@ class BagishikStore {
           pendingTeacherApprovals: s.attendanceTeachers.filter(
             (t) => t.approvalStatus === 'pending'
           ).length,
+          approvedAttendanceTeachers: s.attendanceTeachers.filter(
+            (t) => t.approvalStatus === 'approved'
+          ).length,
           totalAttendanceTeachers: s.attendanceTeachers.length,
           totalAttendanceRecords: s.attendanceRecords.length,
         },
@@ -2909,6 +3233,9 @@ class BagishikStore {
       const pendingTeacherApprovals = attTeachersList.filter(
         (t: Record<string, unknown>) => String(t.approval_status || 'pending').toLowerCase() === 'pending'
       ).length;
+      const approvedAttendanceTeachers = attTeachersList.filter(
+        (t: Record<string, unknown>) => String(t.approval_status || 'pending').toLowerCase() === 'approved'
+      ).length;
       const attRecordsCount =
         reconciledIds.size > 0
           ? this.state.attendanceRecords.length
@@ -2990,6 +3317,7 @@ class BagishikStore {
           totalBalance: totalIncome - totalExpense,
           pendingResets: this.state.passwordResetRequests.filter((r) => r.status === 'pending').length,
           pendingTeacherApprovals,
+          approvedAttendanceTeachers,
           totalAttendanceTeachers: attTeachersList.length,
           totalAttendanceRecords: attRecordsCount,
         },
@@ -3029,6 +3357,9 @@ class BagishikStore {
               pendingResets: s.passwordResetRequests.filter((r) => r.status === 'pending').length,
               pendingTeacherApprovals: s.attendanceTeachers.filter(
                 (t) => t.approvalStatus === 'pending'
+              ).length,
+              approvedAttendanceTeachers: s.attendanceTeachers.filter(
+                (t) => t.approvalStatus === 'approved'
               ).length,
               totalAttendanceTeachers: s.attendanceTeachers.length,
               totalAttendanceRecords: s.attendanceRecords.length,

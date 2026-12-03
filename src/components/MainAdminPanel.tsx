@@ -59,6 +59,7 @@ type AdminSection =
   | 'unions'
   | 'users'
   | 'teacherApprovals'
+  | 'teachers'
   | 'attendance'
   | 'resets'
   | 'slider'
@@ -88,6 +89,7 @@ interface OverviewPayload {
     totalBalance: number;
     pendingResets: number;
     pendingTeacherApprovals?: number;
+    approvedAttendanceTeachers?: number;
     totalAttendanceTeachers?: number;
     totalAttendanceRecords?: number;
   };
@@ -991,6 +993,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       badge: overview?.totals.pendingTeacherApprovals || 0,
     },
     {
+      id: 'teachers',
+      label: 'শিক্ষক',
+      icon: <GraduationCap className="w-4 h-4" />,
+      badge: overview?.totals.approvedAttendanceTeachers || 0,
+    },
+    {
       id: 'attendance',
       label: 'অ্যাটেনডেন্স',
       icon: <CalendarCheck className="w-4 h-4" />,
@@ -1027,6 +1035,10 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     teacherApprovals: {
       title: 'শিক্ষক অ্যাকাউন্ট অনুমোদন',
       subtitle: 'অ্যাটেনডেন্স অ্যাপে নিবন্ধিত শিক্ষকদের আবেদন যাচাই করে অনুমোদন বা বাতিল করুন।',
+    },
+    teachers: {
+      title: 'অনুমোদিত গীতা শিক্ষক তালিকা',
+      subtitle: 'অ্যাটেনডেন্স অ্যাপে নিবন্ধিত ও অনুমোদিত সকল শিক্ষকের স্কুল, ইউনিয়ন ও প্রোফাইল দেখুন।',
     },
     attendance: {
       title: 'শিক্ষার্থী উপস্থিতি (অ্যাটেনডেন্স)',
@@ -1918,6 +1930,20 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
               {section === 'teacherApprovals' && (
                 <AdminAttendancePanel
                   mode="teachers"
+                  appName={overview.globalSettings.appName}
+                  unions={overview.unions}
+                  searchQuery={searchQuery}
+                  onRefreshOverview={loadOverview}
+                  onToast={onToast}
+                />
+              )}
+
+              {/* ============================================================
+                  3C2. APPROVED TEACHERS DIRECTORY ("শিক্ষক")
+                 ============================================================ */}
+              {section === 'teachers' && (
+                <AdminAttendancePanel
+                  mode="directory"
                   appName={overview.globalSettings.appName}
                   unions={overview.unions}
                   searchQuery={searchQuery}

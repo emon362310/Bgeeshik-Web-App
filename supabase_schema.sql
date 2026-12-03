@@ -371,6 +371,31 @@ create index if not exists idx_att_records_session on public.attendance_records(
 create index if not exists idx_att_records_student on public.attendance_records(student_id);
 
 -- ============================================================================
+-- ২০খ. মেইন এডমিন স্থায়ী উপস্থিতি আর্কাইভ (শিক্ষক অ্যাপ থেকে ডিলিট করলেও সংরক্ষিত থাকে)
+-- ============================================================================
+create table if not exists public.admin_attendance_archive (
+  id text primary key,
+  session_id text,
+  union_id text not null references public.unions(id) on delete cascade,
+  school_id text not null references public.union_schools(id) on delete cascade,
+  student_id text not null references public.school_students(id) on delete cascade,
+  teacher_id text,
+  teacher_name text not null default '',
+  attendance_date text not null,
+  status text not null check (status in ('present', 'absent', 'late', 'leave')),
+  remarks text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_admin_att_archive_date on public.admin_attendance_archive(attendance_date);
+create index if not exists idx_admin_att_archive_union on public.admin_attendance_archive(union_id);
+create index if not exists idx_admin_att_archive_school on public.admin_attendance_archive(school_id);
+create unique index if not exists idx_admin_att_archive_student_date on public.admin_attendance_archive(student_id, attendance_date);
+
+alter table public.admin_attendance_archive enable row level security;
+
+-- ============================================================================
 -- ২১. এডমিন অ্যানালিটিক্স ভিউ (ইউনিয়ন সামারি ও মাসিক উপস্থিতি সামারি)
 -- ============================================================================
 create or replace view public.union_activity_summary as
