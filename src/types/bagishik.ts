@@ -169,6 +169,17 @@ export interface SchoolStudent {
   createdAt: string;
 }
 
+export interface UnionTrainer {
+  id: string;
+  unionId: string;
+  name: string;
+  photoUrl: string;
+  schoolName: string;
+  studyingIn: string;
+  phone: string;
+  createdAt: string;
+}
+
 export interface UnionEvent {
   id: string;
   unionId: string;
@@ -205,6 +216,7 @@ export interface UnionDashboardPayload {
   monthlyFees: MonthlyFeeItem[];
   meetings: MeetingSchedule[];
   members: UnionMember[];
+  trainers: UnionTrainer[];
   schools: UnionSchool[];
   students: SchoolStudent[];
   events: UnionEvent[];

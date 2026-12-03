@@ -28,6 +28,7 @@ import {
   type UnionMember,
   type UnionRankingEntry,
   type UnionSchool,
+  type UnionTrainer,
   type UnionTransaction,
 } from '../types/bagishik.ts';
 
@@ -55,6 +56,7 @@ export interface DatabaseState {
   monthlyFees: MonthlyFeeItem[];
   meetings: MeetingSchedule[];
   members: UnionMember[];
+  trainers: UnionTrainer[];
   schools: UnionSchool[];
   students: SchoolStudent[];
   events: UnionEvent[];
@@ -260,6 +262,7 @@ function createInitialState(): DatabaseState {
     monthlyFees: [],
     meetings: [],
     members: [],
+    trainers: [],
     schools: [],
     students: [],
     events: [],
@@ -326,6 +329,7 @@ class BagishikStore {
           committeeDirectors: Array.isArray(parsed.committeeDirectors)
             ? parsed.committeeDirectors
             : initial.committeeDirectors,
+          trainers: Array.isArray(parsed.trainers) ? parsed.trainers : [],
           attendanceTeachers: Array.isArray(parsed.attendanceTeachers) ? parsed.attendanceTeachers : [],
           attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
         };
@@ -483,6 +487,7 @@ class BagishikStore {
         feesRes,
         meetingsRes,
         membersRes,
+        trainersRes,
         schoolsRes,
         studentsRes,
         eventsRes,
@@ -499,6 +504,7 @@ class BagishikStore {
         client.from('union_monthly_fees').select('*').eq('union_id', unionId),
         client.from('union_meetings').select('*').eq('union_id', unionId),
         client.from('union_members').select('*').eq('union_id', unionId),
+        client.from('union_trainers').select('*').eq('union_id', unionId),
         client.from('union_schools').select('*').eq('union_id', unionId),
         client.from('school_students').select('*').eq('union_id', unionId),
         client.from('union_events').select('*').eq('union_id', unionId),
@@ -678,6 +684,21 @@ class BagishikStore {
           }))
         );
       }
+      if (!trainersRes.error && trainersRes.data) {
+        this.state.trainers = mergeByUnion(
+          this.state.trainers,
+          trainersRes.data.map((tr: Record<string, unknown>) => ({
+            id: String(tr.id),
+            unionId: String(tr.union_id),
+            name: String(tr.name || ''),
+            photoUrl: String(tr.photo_url || ''),
+            schoolName: String(tr.school_name || ''),
+            studyingIn: String(tr.studying_in || ''),
+            phone: String(tr.phone || ''),
+            createdAt: String(tr.created_at || new Date().toISOString()),
+          }))
+        );
+      }
       if (!schoolsRes.error && schoolsRes.data) {
         this.state.schools = mergeByUnion(
           this.state.schools,
@@ -817,6 +838,7 @@ class BagishikStore {
         feesRes,
         meetingsRes,
         membersRes,
+        trainersRes,
         schoolsRes,
         studentsRes,
         eventsRes,
@@ -839,6 +861,7 @@ class BagishikStore {
         client.from('union_monthly_fees').select('*'),
         client.from('union_meetings').select('*'),
         client.from('union_members').select('*'),
+        client.from('union_trainers').select('*'),
         client.from('union_schools').select('*'),
         client.from('school_students').select('*'),
         client.from('union_events').select('*'),
@@ -857,6 +880,7 @@ class BagishikStore {
 
       const remoteUsers = usersRes.data || [];
       const remoteMembers = membersRes.data || [];
+      const remoteTrainers = !trainersRes.error && Array.isArray(trainersRes.data) ? trainersRes.data : null;
       const remoteSchools = schoolsRes.data || [];
       const remoteEvents = eventsRes.data || [];
       const remoteTxs = txsRes.data || [];
@@ -873,6 +897,7 @@ class BagishikStore {
       const remoteHasUserData =
         remoteUsers.length > 0 ||
         remoteMembers.length > 0 ||
+        (remoteTrainers !== null && remoteTrainers.length > 0) ||
         remoteSchools.length > 0 ||
         remoteEvents.length > 0 ||
         remoteTxs.length > 0 ||
@@ -884,6 +909,7 @@ class BagishikStore {
       const localHasUserData =
         this.state.users.length > 0 ||
         this.state.members.length > 0 ||
+        this.state.trainers.length > 0 ||
         this.state.schools.length > 0 ||
         this.state.events.length > 0 ||
         this.state.transactions.length > 0 ||
@@ -1029,6 +1055,18 @@ class BagishikStore {
             photoUrl: String(m.photo_url || ''),
             createdAt: String(m.created_at || new Date().toISOString()),
           })),
+          trainers: remoteTrainers !== null
+            ? remoteTrainers.map((tr: Record<string, unknown>) => ({
+                id: String(tr.id),
+                unionId: String(tr.union_id),
+                name: String(tr.name || ''),
+                photoUrl: String(tr.photo_url || ''),
+                schoolName: String(tr.school_name || ''),
+                studyingIn: String(tr.studying_in || ''),
+                phone: String(tr.phone || ''),
+                createdAt: String(tr.created_at || new Date().toISOString()),
+              }))
+            : this.state.trainers,
           schools: remoteSchools.map((sc: Record<string, unknown>) => ({
             id: String(sc.id),
             unionId: String(sc.union_id),
@@ -2142,6 +2180,32 @@ class BagishikStore {
     return { ok: true };
   }
 
+  public async upsertTrainerInSupabase(trainer: UnionTrainer): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('union_trainers').upsert({
+      id: trainer.id,
+      union_id: trainer.unionId,
+      name: trainer.name,
+      photo_url: trainer.photoUrl || '',
+      school_name: trainer.schoolName,
+      studying_in: trainer.studyingIn || '',
+      phone: trainer.phone,
+      created_at: trainer.createdAt,
+    });
+    if (error) {
+      if (/does not exist|schema cache|union_trainers/i.test(error.message)) {
+        return {
+          ok: false,
+          error: 'Supabase ডাটাবেজে union_trainers টেবিল তৈরি করা নেই। অনুগ্রহ করে দেওয়া SQL কোডটি Supabase SQL Editor-এ রান করুন।',
+        };
+      }
+      return { ok: false, error: error.message };
+    }
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    return { ok: true };
+  }
+
   public async deleteSchoolInSupabase(schoolId: string): Promise<{ ok: boolean; error?: string }> {
     if (!this.supabase) return { ok: true };
     const client = this.supabase;
@@ -2325,6 +2389,9 @@ class BagishikStore {
         client.from('password_reset_requests').delete().eq('union_id', unionId),
       ]);
 
+      // Ignore missing table error on union_trainers if SQL hasn't been executed yet
+      await client.from('union_trainers').delete().eq('union_id', unionId);
+
       const childErr = childDeletes.find((res) => res.error)?.error;
       if (childErr) {
         return { ok: false, error: childErr.message };
@@ -2358,6 +2425,7 @@ class BagishikStore {
     this.state.monthlyFees = this.state.monthlyFees.filter((f) => f.unionId !== unionId);
     this.state.meetings = this.state.meetings.filter((m) => m.unionId !== unionId);
     this.state.members = this.state.members.filter((m) => m.unionId !== unionId);
+    this.state.trainers = this.state.trainers.filter((tr) => tr.unionId !== unionId);
     this.state.schools = this.state.schools.filter((s) => s.unionId !== unionId);
     this.state.students = this.state.students.filter((st) => st.unionId !== unionId);
     this.state.events = this.state.events.filter((e) => e.unionId !== unionId);
@@ -2635,6 +2703,24 @@ class BagishikStore {
           checkAll(await Promise.all(stage2));
         }
 
+        if (s.trainers.length > 0) {
+          const { error: trainerSyncErr } = await client.from('union_trainers').upsert(
+            s.trainers.map((tr) => ({
+              id: tr.id,
+              union_id: tr.unionId,
+              name: tr.name,
+              photo_url: tr.photoUrl || '',
+              school_name: tr.schoolName,
+              studying_in: tr.studyingIn || '',
+              phone: tr.phone,
+              created_at: tr.createdAt,
+            }))
+          );
+          if (trainerSyncErr && !/does not exist|schema cache|union_trainers/i.test(trainerSyncErr.message)) {
+            throw new Error(trainerSyncErr.message);
+          }
+        }
+
         // Stage 3: Child tables referencing users/schools/events
         const stage3: Array<PromiseLike<{ error: { message: string } | null }>> = [];
 
@@ -2724,6 +2810,7 @@ class BagishikStore {
       { table: 'unions', label: 'ইউনিয়ন', rows: s.unions.length },
       { table: 'users', label: 'ইউজার ও এডমিন', rows: s.users.length },
       { table: 'union_members', label: 'কমিটি সদস্য', rows: s.members.length },
+      { table: 'union_trainers', label: 'প্রশিক্ষক', rows: s.trainers.length },
       { table: 'union_schools', label: 'গীতা স্কুল', rows: s.schools.length },
       { table: 'school_students', label: 'শিক্ষার্থী', rows: s.students.length },
       { table: 'union_events', label: 'ইভেন্ট', rows: s.events.length },
@@ -2904,6 +2991,9 @@ class BagishikStore {
       members: sortCommitteeMembers(
         this.state.members.filter((m) => m.unionId === unionId)
       ),
+      trainers: this.state.trainers
+        .filter((tr) => tr.unionId === unionId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       schools: this.state.schools
         .filter((s) => s.unionId === unionId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -3077,6 +3167,7 @@ class BagishikStore {
         schoolsRes,
         studentsRes,
         membersRes,
+        trainersRes,
         eventsRes,
         meetingsRes,
         txsRes,
@@ -3092,6 +3183,7 @@ class BagishikStore {
         client.from('union_schools').select('id, union_id'),
         client.from('school_students').select('id, union_id'),
         client.from('union_members').select('id, union_id'),
+        client.from('union_trainers').select('id, union_id'),
         client.from('union_events').select('id, union_id, is_completed'),
         client.from('union_meetings').select('id, union_id, is_completed'),
         client.from('union_transactions').select('union_id, tx_type, amount'),
@@ -3193,6 +3285,10 @@ class BagishikStore {
         ? membersRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
         : this.state.members
       ).filter((item) => !reconciledIds.has(item.unionId));
+      const trainers = (!trainersRes.error && Array.isArray(trainersRes.data)
+        ? trainersRes.data.map((r: Record<string, unknown>) => ({ unionId: String(r.union_id || '') }))
+        : this.state.trainers
+      ).filter((item) => !reconciledIds.has(item.unionId));
       const events = (!eventsRes.error && Array.isArray(eventsRes.data)
         ? eventsRes.data.map((r: Record<string, unknown>) => ({
             unionId: String(r.union_id || ''),
@@ -3264,6 +3360,7 @@ class BagishikStore {
         { table: 'unions', label: 'ইউনিয়ন', rows: unions.length },
         { table: 'users', label: 'ইউজার ও এডমিন', rows: usersCount },
         { table: 'union_members', label: 'কমিটি সদস্য', rows: members.length },
+        { table: 'union_trainers', label: 'প্রশিক্ষক', rows: trainers.length },
         { table: 'union_schools', label: 'গীতা স্কুল', rows: schools.length },
         { table: 'school_students', label: 'শিক্ষার্থী', rows: students.length },
         { table: 'union_events', label: 'ইভেন্ট', rows: events.length },

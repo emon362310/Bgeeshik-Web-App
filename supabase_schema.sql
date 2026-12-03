@@ -233,6 +233,22 @@ create table if not exists public.union_members (
 create index if not exists idx_members_union on public.union_members(union_id);
 
 -- ============================================================================
+-- ১২খ. ইউনিয়নের প্রশিক্ষক তালিকা (Union Trainers)
+-- ============================================================================
+create table if not exists public.union_trainers (
+  id text primary key default gen_random_uuid()::text,
+  union_id text not null references public.unions(id) on delete cascade,
+  name text not null,
+  photo_url text not null default '',
+  school_name text not null,
+  studying_in text not null default '',
+  phone text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_trainers_union on public.union_trainers(union_id);
+
+-- ============================================================================
 -- ১৩. ইউনিয়নের অধীনস্থ গীতা স্কুল
 -- ============================================================================
 create table if not exists public.union_schools (
@@ -446,6 +462,7 @@ alter table public.union_gallery enable row level security;
 alter table public.union_monthly_fees enable row level security;
 alter table public.union_meetings enable row level security;
 alter table public.union_members enable row level security;
+alter table public.union_trainers enable row level security;
 alter table public.union_schools enable row level security;
 alter table public.school_students enable row level security;
 alter table public.union_events enable row level security;

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Award,
   Ban,
   BarChart3,
   Building2,
@@ -42,6 +43,7 @@ import {
   type UnionMember,
   type UnionRankingEntry,
   type UnionSchool,
+  type UnionTrainer,
   type UnionTransaction,
   type UserRole,
 } from '../types/bagishik.ts';
@@ -51,6 +53,7 @@ import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx'
 export type AdminUnionTab =
   | 'info'
   | 'members'
+  | 'trainers'
   | 'schools'
   | 'events'
   | 'finance'
@@ -271,6 +274,78 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
     try {
       await apiFetch(`/api/main-admin/unions/${selectedUnionId}/members/${id}`, { method: 'DELETE' });
       onToast('success', 'সদস্য মুছে ফেলা হয়েছে।');
+      await reloadBoth();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // =========================================================================
+  // 2B. TRAINERS (প্রশিক্ষক) CRUD STATE
+  // =========================================================================
+  const [showAddTrainer, setShowAddTrainer] = useState(false);
+  const [newTrainer, setNewTrainer] = useState({
+    name: '',
+    photoUrl: '',
+    schoolName: '',
+    studyingIn: '',
+    phone: '',
+  });
+  const [editingTrainerId, setEditingTrainerId] = useState<string | null>(null);
+  const [editTrainerForm, setEditTrainerForm] = useState({
+    name: '',
+    photoUrl: '',
+    schoolName: '',
+    studyingIn: '',
+    phone: '',
+  });
+
+  const handleCreateTrainer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/unions/${selectedUnionId}/trainers`, {
+        method: 'POST',
+        body: JSON.stringify(newTrainer),
+      });
+      setNewTrainer({ name: '', photoUrl: '', schoolName: '', studyingIn: '', phone: '' });
+      setShowAddTrainer(false);
+      onToast('success', 'নতুন প্রশিক্ষক যুক্ত হয়েছে!');
+      await reloadBoth();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'প্রশিক্ষক যুক্ত করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveTrainerEdit = async (id: string) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/unions/${selectedUnionId}/trainers/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editTrainerForm),
+      });
+      setEditingTrainerId(null);
+      onToast('success', 'প্রশিক্ষকের তথ্য আপডেট হয়েছে!');
+      await reloadBoth();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTrainer = async (id: string) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/unions/${selectedUnionId}/trainers/${id}`, {
+        method: 'DELETE',
+      });
+      if (editingTrainerId === id) setEditingTrainerId(null);
+      onToast('success', 'প্রশিক্ষক মুছে ফেলা হয়েছে।');
       await reloadBoth();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
@@ -983,6 +1058,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
       tab: AdminUnionTab;
     }> = [
       { label: 'সদস্য', value: unionDetail.members.length, color: '#6D4AFF', tab: 'members' },
+      { label: 'প্রশিক্ষক', value: (unionDetail.trainers || []).length, color: '#0D9488', tab: 'trainers' },
       { label: 'স্কুল', value: unionDetail.schools.length, color: '#0891B2', tab: 'schools' },
       { label: 'শিক্ষার্থী', value: unionDetail.students.length, color: '#059669', tab: 'schools' },
       { label: 'ইভেন্ট', value: unionDetail.events.length, color: '#E11D48', tab: 'events' },
@@ -1012,6 +1088,8 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
   // Reset inline editing states cleanly on union change
   useEffect(() => {
     setEditingMemberId(null);
+    setEditingTrainerId(null);
+    setShowAddTrainer(false);
     setEditingSchoolId(null);
     setEditingStudentId(null);
     setAddingStudentForSchoolId(null);
@@ -1490,11 +1568,16 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                   </div>
                 </div>
 
-                {/* 9 SEPARATE TABS FOR FULL VIEW & EDIT */}
+                {/* 10 SEPARATE TABS FOR FULL VIEW & EDIT */}
                 <div className="flex flex-wrap gap-1.5 border-b border-slate-100 dark:border-slate-800 pb-3">
                   {[
                     { k: 'info', l: 'তথ্য ও যোগাযোগ', icon: Building2 },
                     { k: 'members', l: `সদস্য (${unionDetail.members.length})`, icon: Users },
+                    {
+                      k: 'trainers',
+                      l: `প্রশিক্ষক (${(unionDetail.trainers || []).length})`,
+                      icon: Award,
+                    },
                     {
                       k: 'schools',
                       l: `স্কুল (${unionDetail.schools.length}) / শিক্ষার্থী (${unionDetail.students.length})`,
@@ -1919,6 +2002,287 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteMember(m.id)}
+                                    className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                    title="মুছুন"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* =========================================================
+                    TAB 2B: TRAINERS / প্রশিক্ষক (VIEW + ADD + EDIT + DELETE)
+                   ========================================================= */}
+                {activeTab === 'trainers' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        মোট প্রশিক্ষক: {(unionDetail.trainers || []).length} জন
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddTrainer((v) => !v)}
+                        className="px-3 py-1.5 rounded-xl bg-[#6D4AFF] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{showAddTrainer ? 'বন্ধ করুন' : 'নতুন প্রশিক্ষক যুক্ত'}</span>
+                      </button>
+                    </div>
+
+                    {showAddTrainer && (
+                      <form
+                        onSubmit={handleCreateTrainer}
+                        className="p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-[#0D101B] grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                      >
+                        <input
+                          placeholder="প্রশিক্ষকের নাম *"
+                          value={newTrainer.name}
+                          onChange={(e) => setNewTrainer({ ...newTrainer, name: e.target.value })}
+                          className={inputCls}
+                          required
+                        />
+                        <div>
+                          <input
+                            list="admin-trainer-school-options"
+                            placeholder="কোন স্কুলের শিক্ষার্থী *"
+                            value={newTrainer.schoolName}
+                            onChange={(e) =>
+                              setNewTrainer({ ...newTrainer, schoolName: e.target.value })
+                            }
+                            className={inputCls}
+                            required
+                          />
+                          {unionDetail.schools.length > 0 && (
+                            <datalist id="admin-trainer-school-options">
+                              {unionDetail.schools.map((sc) => (
+                                <option key={sc.id} value={sc.schoolName} />
+                              ))}
+                            </datalist>
+                          )}
+                        </div>
+                        <input
+                          placeholder="কিসে পড়ে (শ্রেণি / কলেজ / বিশ্ববিদ্যালয়) *"
+                          value={newTrainer.studyingIn}
+                          onChange={(e) =>
+                            setNewTrainer({ ...newTrainer, studyingIn: e.target.value })
+                          }
+                          className={inputCls}
+                          required
+                        />
+                        <input
+                          placeholder="মোবাইল নাম্বার *"
+                          value={newTrainer.phone}
+                          onChange={(e) => setNewTrainer({ ...newTrainer, phone: e.target.value })}
+                          className={`${inputCls} font-mono`}
+                          required
+                        />
+                        <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                          <input
+                            placeholder="ছবির লিংক (ঐচ্ছিক)"
+                            value={newTrainer.photoUrl}
+                            onChange={(e) =>
+                              setNewTrainer({ ...newTrainer, photoUrl: e.target.value })
+                            }
+                            className={`${inputCls} flex-1`}
+                          />
+                          <label className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>ছবি</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                const dataUrl = await readFileAsResizedDataUrl(f, 420);
+                                setNewTrainer((prev) => ({ ...prev, photoUrl: dataUrl }));
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={busy}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            সংরক্ষণ
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto pr-1">
+                      {(unionDetail.trainers || []).length === 0 ? (
+                        <p className="md:col-span-2 text-xs text-slate-500 py-6 text-center">
+                          এই ইউনিয়নে এখনো কোনো প্রশিক্ষক যুক্ত করা হয়নি।
+                        </p>
+                      ) : (
+                        (unionDetail.trainers || []).map((tr: UnionTrainer) => (
+                          <div
+                            key={tr.id}
+                            className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-[#0D101B]/60 space-y-2.5"
+                          >
+                            {editingTrainerId === tr.id ? (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <input
+                                    value={editTrainerForm.name}
+                                    onChange={(e) =>
+                                      setEditTrainerForm({ ...editTrainerForm, name: e.target.value })
+                                    }
+                                    className={inputCls}
+                                    placeholder="নাম *"
+                                  />
+                                  <input
+                                    value={editTrainerForm.schoolName}
+                                    onChange={(e) =>
+                                      setEditTrainerForm({
+                                        ...editTrainerForm,
+                                        schoolName: e.target.value,
+                                      })
+                                    }
+                                    className={inputCls}
+                                    placeholder="কোন স্কুলের শিক্ষার্থী *"
+                                  />
+                                  <input
+                                    value={editTrainerForm.studyingIn}
+                                    onChange={(e) =>
+                                      setEditTrainerForm({
+                                        ...editTrainerForm,
+                                        studyingIn: e.target.value,
+                                      })
+                                    }
+                                    className={inputCls}
+                                    placeholder="কিসে পড়ে *"
+                                  />
+                                  <input
+                                    value={editTrainerForm.phone}
+                                    onChange={(e) =>
+                                      setEditTrainerForm({ ...editTrainerForm, phone: e.target.value })
+                                    }
+                                    className={`${inputCls} font-mono`}
+                                    placeholder="মোবাইল নাম্বার *"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    value={editTrainerForm.photoUrl}
+                                    onChange={(e) =>
+                                      setEditTrainerForm({
+                                        ...editTrainerForm,
+                                        photoUrl: e.target.value,
+                                      })
+                                    }
+                                    className={`${inputCls} flex-1`}
+                                    placeholder="ছবির লিংক"
+                                  />
+                                  <label className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1">
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span>ছবি</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={async (e) => {
+                                        const f = e.target.files?.[0];
+                                        if (!f) return;
+                                        const dataUrl = await readFileAsResizedDataUrl(f, 420);
+                                        setEditTrainerForm((prev) => ({
+                                          ...prev,
+                                          photoUrl: dataUrl,
+                                        }));
+                                      }}
+                                    />
+                                  </label>
+                                  {editTrainerForm.photoUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditTrainerForm((prev) => ({ ...prev, photoUrl: '' }))
+                                      }
+                                      className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
+                                      title="ছবি সরান"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingTrainerId(null)}
+                                    className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                                  >
+                                    বাতিল
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleSaveTrainerEdit(tr.id)}
+                                    className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>আপডেট</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-start justify-between gap-2.5">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0">
+                                    {tr.photoUrl ? (
+                                      <SafeImage
+                                        src={tr.photoUrl}
+                                        alt={tr.name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full flex items-center justify-center text-teal-600">
+                                        <Award className="w-5 h-5" />
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 text-xs">
+                                    <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                                      {tr.name}
+                                    </p>
+                                    <p className="text-slate-600 dark:text-slate-300 truncate">
+                                      স্কুল: {tr.schoolName}
+                                    </p>
+                                    <p className="text-slate-500 dark:text-slate-400 truncate">
+                                      শ্রেণি/অধ্যয়ন: {tr.studyingIn} ·{' '}
+                                      <span className="font-mono">{tr.phone}</span>
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingTrainerId(tr.id);
+                                      setEditTrainerForm({
+                                        name: tr.name,
+                                        photoUrl: tr.photoUrl || '',
+                                        schoolName: tr.schoolName,
+                                        studyingIn: tr.studyingIn,
+                                        phone: tr.phone,
+                                      });
+                                    }}
+                                    className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
+                                    title="এডিট"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteTrainer(tr.id)}
                                     className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 cursor-pointer"
                                     title="মুছুন"
                                   >

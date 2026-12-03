@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpRight,
+  Award,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -89,6 +90,7 @@ function createEmptyDashboard(user: AppUser): UnionDashboardPayload {
     monthlyFees: [],
     meetings: [],
     members: [],
+    trainers: [],
     schools: [],
     students: [],
     events: [],
@@ -796,8 +798,8 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Three Side-by-Side Logo Action Buttons (Logo + Name below only) */}
-              <div className="grid grid-cols-3 gap-2 sm:gap-4 py-1">
+              {/* Four Side-by-Side Logo Action Buttons (Logo + Name below only) */}
+              <div className="grid grid-cols-4 gap-1.5 sm:gap-4 py-1">
                 {[
                   {
                     key: 'gallery' as const,
@@ -814,6 +816,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                     title: 'দ্বিমাসিক সভা সিডিউল',
                     icon: HOME_FEATURE_ICONS.schedule,
                   },
+                  {
+                    key: 'trainers' as const,
+                    title: 'প্রশিক্ষক',
+                    icon: null as string | null,
+                  },
                 ].map((btn) => (
                   <motion.button
                     key={btn.key}
@@ -821,14 +828,20 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.94 }}
                     onClick={() => setHomeFeatureModal(btn.key)}
-                    className="group flex flex-col items-center justify-start gap-2 py-1 px-1 text-center cursor-pointer focus:outline-none"
+                    className="group flex flex-col items-center justify-start gap-2 py-1 px-0.5 sm:px-1 text-center cursor-pointer focus:outline-none"
                   >
                     <span className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl p-1 bg-white dark:bg-[#132227] border border-teal-200/80 dark:border-teal-800/70 shadow-[0_8px_20px_rgba(8,122,130,0.15)] group-hover:shadow-[0_12px_24px_rgba(14,154,163,0.26)] group-hover:border-[#13B4BC] transition-all flex items-center justify-center shrink-0">
-                      <SafeImage
-                        src={btn.icon}
-                        alt={btn.title}
-                        className="w-full h-full rounded-xl object-cover"
-                      />
+                      {btn.icon ? (
+                        <SafeImage
+                          src={btn.icon}
+                          alt={btn.title}
+                          className="w-full h-full rounded-xl object-cover"
+                        />
+                      ) : (
+                        <span className="w-full h-full rounded-xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] text-white flex items-center justify-center shadow-inner">
+                          <Award className="w-7 h-7 sm:w-8 sm:h-8" />
+                        </span>
+                      )}
                     </span>
                     <span className="text-[11px] sm:text-xs font-bold text-[#085E65] dark:text-teal-100 leading-tight group-hover:text-[#0E9AA3] dark:group-hover:text-teal-300 transition-colors">
                       {btn.title}
@@ -2978,6 +2991,8 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
         gallery={data.gallery}
         monthlyFees={data.monthlyFees}
         meetings={data.meetings}
+        trainers={data.trainers || []}
+        schools={data.schools || []}
         onRefresh={fetchDashboard}
         onToast={onToast}
       />

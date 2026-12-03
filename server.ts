@@ -894,6 +894,134 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
+  // Trainers (প্রশিক্ষক)
+  app.post('/api/union/trainers', requireUnionManager, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const { name, photoUrl, schoolName, studyingIn, phone } = req.body || {};
+    if (!String(name || '').trim() || !String(schoolName || '').trim() || !String(studyingIn || '').trim() || !String(phone || '').trim()) {
+      res.status(400).json({ error: 'প্রশিক্ষকের নাম, স্কুল, শ্রেণি/কিসে পড়ে এবং মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    const cleanPhone = normalizePhone(phone);
+    if (!cleanPhone) {
+      res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    const cleanPhoto = String(photoUrl || '').trim();
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: user.unionId,
+      name: String(name).trim(),
+      photoUrl: cleanPhoto,
+      schoolName: String(schoolName).trim(),
+      studyingIn: String(studyingIn).trim(),
+      phone: cleanPhone,
+      createdAt: new Date().toISOString(),
+    };
+    await store.flushSync();
+    const supaRes = await store.upsertTrainerInSupabase(item);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ প্রশিক্ষক সংরক্ষণ করা যায়নি।' });
+      return;
+    }
+    store.getState().trainers.unshift(item);
+    store.saveLocalOnly();
+    res.status(201).json({ trainer: item });
+  });
+
+  app.patch('/api/union/trainers/:id', requireUnionManager, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    await store.flushSync();
+    let state = store.getState();
+    let item = state.trainers.find((tr) => tr.id === req.params.id && tr.unionId === user.unionId);
+    if (!item) {
+      await store.ensureUnionReady(user.unionId);
+      state = store.getState();
+      item = state.trainers.find((tr) => tr.id === req.params.id && tr.unionId === user.unionId);
+    }
+    if (!item) {
+      res.status(404).json({ error: 'প্রশিক্ষকের তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    const updated = { ...item };
+    if (req.body?.name !== undefined) {
+      const nextName = String(req.body.name).trim();
+      if (!nextName) {
+        res.status(400).json({ error: 'প্রশিক্ষকের নাম লিখুন।' });
+        return;
+      }
+      updated.name = nextName;
+    }
+    if (req.body?.schoolName !== undefined) {
+      const nextSchool = String(req.body.schoolName).trim();
+      if (!nextSchool) {
+        res.status(400).json({ error: 'কোন স্কুলের শিক্ষার্থী তা লিখুন।' });
+        return;
+      }
+      updated.schoolName = nextSchool;
+    }
+    if (req.body?.studyingIn !== undefined) {
+      const nextStudy = String(req.body.studyingIn).trim();
+      if (!nextStudy) {
+        res.status(400).json({ error: 'কিসে পড়ে তা লিখুন।' });
+        return;
+      }
+      updated.studyingIn = nextStudy;
+    }
+    if (req.body?.phone !== undefined) {
+      const nextPhone = normalizePhone(req.body.phone);
+      if (!nextPhone) {
+        res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+        return;
+      }
+      updated.phone = nextPhone;
+    }
+    if (req.body?.photoUrl !== undefined) {
+      const pUrl = String(req.body.photoUrl).trim();
+      if (pUrl && !isSafeImageSource(pUrl)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      updated.photoUrl = pUrl;
+    }
+    const supaRes = await store.upsertTrainerInSupabase(updated);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ প্রশিক্ষক আপডেট করা যায়নি।' });
+      return;
+    }
+    Object.assign(item, updated);
+    store.saveLocalOnly();
+    res.json({ trainer: item });
+  });
+
+  app.delete('/api/union/trainers/:id', requireUnionManager, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    await store.flushSync();
+    let state = store.getState();
+    let idx = state.trainers.findIndex((tr) => tr.id === req.params.id && tr.unionId === user.unionId);
+    if (idx === -1) {
+      await store.ensureUnionReady(user.unionId);
+      state = store.getState();
+      idx = state.trainers.findIndex((tr) => tr.id === req.params.id && tr.unionId === user.unionId);
+    }
+    if (idx === -1) {
+      res.status(404).json({ error: 'প্রশিক্ষকের তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    const delRes = await store.deleteRowFromSupabase('union_trainers', req.params.id);
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'প্রশিক্ষকের তথ্য মুছে ফেলা যায়নি।' });
+      return;
+    }
+    state.trainers.splice(idx, 1);
+    store.saveLocalOnly();
+    res.json({ ok: true });
+  });
+
   // Schools & Students
   app.post('/api/union/schools', requireUnionManager, async (req: AuthedRequest, res) => {
     const user = req.currentUser!;
@@ -1449,6 +1577,121 @@ export function createApiApp(): Express {
     }
     await store.deleteRowFromSupabase('union_members', req.params.id);
     state.members.splice(idx, 1);
+    store.saveLocalOnly();
+    res.json({ ok: true });
+  });
+
+  // Main Admin: Union Trainers (প্রশিক্ষক) CRUD
+  app.post('/api/main-admin/unions/:unionId/trainers', requireMainAdminAuth, async (req, res) => {
+    const state = store.getState();
+    const union = state.unions.find((u) => u.id === req.params.unionId);
+    if (!union) {
+      res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
+      return;
+    }
+    const { name, photoUrl, schoolName, studyingIn, phone } = req.body || {};
+    if (!String(name || '').trim() || !String(schoolName || '').trim() || !String(studyingIn || '').trim() || !String(phone || '').trim()) {
+      res.status(400).json({ error: 'প্রশিক্ষকের নাম, স্কুল, শ্রেণি/কিসে পড়ে এবং মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    const cleanPhone = normalizePhone(phone);
+    if (!cleanPhone) {
+      res.status(400).json({ error: 'সঠিক মোবাইল নাম্বার দিন।' });
+      return;
+    }
+    const cleanPhoto = String(photoUrl || '').trim();
+    if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
+      res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+      return;
+    }
+    const item = {
+      id: crypto.randomUUID(),
+      unionId: union.id,
+      name: String(name).trim(),
+      photoUrl: cleanPhoto,
+      schoolName: String(schoolName).trim(),
+      studyingIn: String(studyingIn).trim(),
+      phone: cleanPhone,
+      createdAt: new Date().toISOString(),
+    };
+    await store.flushSync();
+    const supaRes = await store.upsertTrainerInSupabase(item);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ প্রশিক্ষক সংরক্ষণ করা যায়নি।' });
+      return;
+    }
+    state.trainers.unshift(item);
+    store.saveLocalOnly();
+    res.status(201).json({ trainer: item });
+  });
+
+  app.patch('/api/main-admin/unions/:unionId/trainers/:id', requireMainAdminAuth, async (req, res) => {
+    await store.flushSync();
+    let state = store.getState();
+    let item = state.trainers.find((tr) => tr.id === req.params.id && tr.unionId === req.params.unionId);
+    if (!item) {
+      await store.ensureUnionReady(req.params.unionId);
+      state = store.getState();
+      item = state.trainers.find((tr) => tr.id === req.params.id && tr.unionId === req.params.unionId);
+    }
+    if (!item) {
+      res.status(404).json({ error: 'প্রশিক্ষকের তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    const updated = { ...item };
+    if (req.body?.name !== undefined) {
+      const nextName = String(req.body.name).trim();
+      if (nextName) updated.name = nextName;
+    }
+    if (req.body?.schoolName !== undefined) {
+      const nextSchool = String(req.body.schoolName).trim();
+      if (nextSchool) updated.schoolName = nextSchool;
+    }
+    if (req.body?.studyingIn !== undefined) {
+      const nextStudy = String(req.body.studyingIn).trim();
+      if (nextStudy) updated.studyingIn = nextStudy;
+    }
+    if (req.body?.phone !== undefined) {
+      const nextPhone = normalizePhone(req.body.phone);
+      if (nextPhone) updated.phone = nextPhone;
+    }
+    if (req.body?.photoUrl !== undefined) {
+      const pUrl = String(req.body.photoUrl).trim();
+      if (pUrl && !isSafeImageSource(pUrl)) {
+        res.status(400).json({ error: 'ছবির ফরম্যাট সঠিক নয়।' });
+        return;
+      }
+      updated.photoUrl = pUrl;
+    }
+    const supaRes = await store.upsertTrainerInSupabase(updated);
+    if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ প্রশিক্ষক আপডেট করা যায়নি।' });
+      return;
+    }
+    Object.assign(item, updated);
+    store.saveLocalOnly();
+    res.json({ trainer: item });
+  });
+
+  app.delete('/api/main-admin/unions/:unionId/trainers/:id', requireMainAdminAuth, async (req, res) => {
+    await store.flushSync();
+    let state = store.getState();
+    let idx = state.trainers.findIndex((tr) => tr.id === req.params.id && tr.unionId === req.params.unionId);
+    if (idx === -1) {
+      await store.ensureUnionReady(req.params.unionId);
+      state = store.getState();
+      idx = state.trainers.findIndex((tr) => tr.id === req.params.id && tr.unionId === req.params.unionId);
+    }
+    if (idx === -1) {
+      res.status(404).json({ error: 'প্রশিক্ষকের তথ্য পাওয়া যায়নি।' });
+      return;
+    }
+    const delRes = await store.deleteRowFromSupabase('union_trainers', req.params.id);
+    if (!delRes.ok) {
+      res.status(500).json({ error: delRes.error || 'প্রশিক্ষকের তথ্য মুছে ফেলা যায়নি।' });
+      return;
+    }
+    state.trainers.splice(idx, 1);
     store.saveLocalOnly();
     res.json({ ok: true });
   });

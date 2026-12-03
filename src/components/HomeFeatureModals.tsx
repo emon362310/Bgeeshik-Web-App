@@ -2,18 +2,24 @@ import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
+  Award,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Clock,
   Copy,
+  GraduationCap,
   ImagePlus,
   MapPin,
   Pencil,
+  Phone,
   Plus,
+  Search,
   Send,
   Share2,
   Trash2,
   Upload,
+  User,
   X,
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, formatBdt, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
@@ -22,10 +28,12 @@ import type {
   MeetingSchedule,
   MonthlyFeeItem,
   UnionInfo,
+  UnionSchool,
+  UnionTrainer,
 } from '../types/bagishik.ts';
 import { SafeImage } from './CommonUI.tsx';
 
-export type HomeFeatureModalType = 'gallery' | 'fees' | 'meetings' | null;
+export type HomeFeatureModalType = 'gallery' | 'fees' | 'meetings' | 'trainers' | null;
 
 const BENGALI_MONTHS = [
   'জানুয়ারি',
@@ -50,6 +58,8 @@ interface HomeFeatureModalProps {
   gallery: GalleryItem[];
   monthlyFees: MonthlyFeeItem[];
   meetings: MeetingSchedule[];
+  trainers?: UnionTrainer[];
+  schools?: UnionSchool[];
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error', text: string) => void;
 }
@@ -62,6 +72,8 @@ export const HomeFeatureModal: React.FC<HomeFeatureModalProps> = ({
   gallery,
   monthlyFees,
   meetings,
+  trainers = [],
+  schools = [],
   onRefresh,
   onToast,
 }) => {
@@ -89,6 +101,15 @@ export const HomeFeatureModal: React.FC<HomeFeatureModalProps> = ({
   const [meetAgenda, setMeetAgenda] = useState('');
   const [meetCompleted, setMeetCompleted] = useState(false);
 
+  // Trainers (প্রশিক্ষক) state
+  const [trainerName, setTrainerName] = useState('');
+  const [trainerPhoto, setTrainerPhoto] = useState('');
+  const [trainerSchool, setTrainerSchool] = useState('');
+  const [trainerStudy, setTrainerStudy] = useState('');
+  const [trainerPhone, setTrainerPhone] = useState('');
+  const [editingTrainerId, setEditingTrainerId] = useState<string | null>(null);
+  const [trainerSearch, setTrainerSearch] = useState('');
+
   const [busy, setBusy] = useState(false);
 
   if (!activeFeature) return null;
@@ -97,6 +118,7 @@ export const HomeFeatureModal: React.FC<HomeFeatureModalProps> = ({
     gallery: 'ইমেজ গ্যালারি',
     fees: 'মাসিক ফি হিসাব',
     meetings: 'দ্বিমাসিক সভা ও ইভেন্ট সিডিউল',
+    trainers: 'প্রশিক্ষক তালিকা',
   };
 
   // Gallery handlers
@@ -241,6 +263,71 @@ export const HomeFeatureModal: React.FC<HomeFeatureModalProps> = ({
     try {
       await apiFetch(`/api/union/meetings/${id}`, { method: 'DELETE' });
       onToast('success', 'সিডিউল মুছে ফেলা হয়েছে।');
+      await onRefresh();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
+    }
+  };
+
+  // Trainers (প্রশিক্ষক) handlers
+  const handleTrainerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await readFileAsResizedDataUrl(file, 450, 0.82);
+      setTrainerPhoto(dataUrl);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'ছবি আপলোড করা যায়নি।');
+    }
+  };
+
+  const resetTrainerForm = () => {
+    setEditingTrainerId(null);
+    setTrainerName('');
+    setTrainerPhoto('');
+    setTrainerSchool('');
+    setTrainerStudy('');
+    setTrainerPhone('');
+  };
+
+  const handleSaveTrainer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const payload = {
+        name: trainerName,
+        photoUrl: trainerPhoto,
+        schoolName: trainerSchool,
+        studyingIn: trainerStudy,
+        phone: trainerPhone,
+      };
+      if (editingTrainerId) {
+        await apiFetch(`/api/union/trainers/${editingTrainerId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        onToast('success', 'প্রশিক্ষকের তথ্য আপডেট হয়েছে!');
+      } else {
+        await apiFetch('/api/union/trainers', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        onToast('success', 'নতুন প্রশিক্ষক যুক্ত হয়েছে!');
+      }
+      resetTrainerForm();
+      await onRefresh();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'প্রশিক্ষকের তথ্য সংরক্ষণ করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTrainer = async (id: string) => {
+    try {
+      await apiFetch(`/api/union/trainers/${id}`, { method: 'DELETE' });
+      if (editingTrainerId === id) resetTrainerForm();
+      onToast('success', 'প্রশিক্ষকের তথ্য মুছে ফেলা হয়েছে।');
       await onRefresh();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'মুছে ফেলা যায়নি।');
@@ -900,6 +987,269 @@ export const HomeFeatureModal: React.FC<HomeFeatureModalProps> = ({
                   ))}
                 </div>
               )}
+            </>
+          )}
+
+          {/* 4. TRAINERS (প্রশিক্ষক) */}
+          {activeFeature === 'trainers' && (
+            <>
+              <div className="rounded-2xl bg-gradient-to-r from-[#087A82] via-[#0E9AA3] to-[#17BFC8] text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                    <Award className="w-6 h-6 text-white" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-base sm:text-lg font-bold leading-snug">
+                      {union.name}-এর প্রশিক্ষকবৃন্দ
+                    </h3>
+                    <p className="text-xs text-cyan-100">
+                      ইউনিয়নের হয়ে প্রশিক্ষণ নেওয়া সকল প্রশিক্ষকের পরিচিতি ও যোগাযোগ তথ্য
+                    </p>
+                  </div>
+                </div>
+                <span className="px-3.5 py-1.5 rounded-full bg-white/20 text-xs font-bold tabular-nums">
+                  মোট: {trainers.length} জন
+                </span>
+              </div>
+
+              {canEdit && (
+                <form
+                  onSubmit={handleSaveTrainer}
+                  className="bg-white dark:bg-[#121D22] rounded-2xl border border-teal-100/80 dark:border-slate-800 p-5 space-y-4 shadow-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                      <Plus className="w-5 h-5 text-[#0E9AA3]" />
+                      <span>{editingTrainerId ? 'প্রশিক্ষকের তথ্য সম্পাদনা' : 'নতুন প্রশিক্ষক যুক্ত করুন'}</span>
+                    </h3>
+                    {editingTrainerId && (
+                      <button
+                        type="button"
+                        onClick={resetTrainerForm}
+                        className="px-3 py-1 rounded-full border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        বাতিল
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={trainerName}
+                      onChange={(e) => setTrainerName(e.target.value)}
+                      placeholder="প্রশিক্ষকের নাম *"
+                      required
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F3F6F7] dark:bg-[#19262C] text-sm outline-none focus:border-[#0E9AA3]"
+                    />
+
+                    <div>
+                      <input
+                        type="text"
+                        list="union-trainer-school-options"
+                        value={trainerSchool}
+                        onChange={(e) => setTrainerSchool(e.target.value)}
+                        placeholder="কোন স্কুলের শিক্ষার্থী *"
+                        required
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F3F6F7] dark:bg-[#19262C] text-sm outline-none focus:border-[#0E9AA3]"
+                      />
+                      {schools.length > 0 && (
+                        <datalist id="union-trainer-school-options">
+                          {schools.map((sc) => (
+                            <option key={sc.id} value={sc.schoolName} />
+                          ))}
+                        </datalist>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={trainerStudy}
+                      onChange={(e) => setTrainerStudy(e.target.value)}
+                      placeholder="কিসে পড়ে (শ্রেণি / কলেজ / বিশ্ববিদ্যালয়) *"
+                      required
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F3F6F7] dark:bg-[#19262C] text-sm outline-none focus:border-[#0E9AA3]"
+                    />
+
+                    <input
+                      type="tel"
+                      value={trainerPhone}
+                      onChange={(e) => setTrainerPhone(e.target.value)}
+                      placeholder="মোবাইল নাম্বার *"
+                      required
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-mono outline-none focus:border-[#0E9AA3]"
+                    />
+
+                    <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+                      <label className="flex-1 min-w-[200px] min-h-[46px] px-4 py-2 rounded-xl border border-dashed border-teal-300 dark:border-slate-700 bg-[#F3F6F7] dark:bg-[#19262C] flex items-center gap-2.5 cursor-pointer text-sm">
+                        <Upload className="w-4 h-4 text-[#0E9AA3]" />
+                        <span>{trainerPhoto ? 'ছবি নির্বাচিত হয়েছে (পরিবর্তন করুন)' : 'প্রশিক্ষকের ছবি আপলোড করুন'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleTrainerPhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {trainerPhoto && (
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={trainerPhoto}
+                            alt="Preview"
+                            className="w-11 h-11 rounded-xl object-cover border border-teal-200"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setTrainerPhoto('')}
+                            className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 cursor-pointer"
+                            title="ছবি সরান"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="min-h-[44px] px-6 py-2 rounded-full bg-gradient-to-r from-[#0C8C96] to-[#17BFC8] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
+                  >
+                    {busy ? 'সংরক্ষণ হচ্ছে...' : editingTrainerId ? 'তথ্য আপডেট করুন' : 'প্রশিক্ষক যুক্ত করুন'}
+                  </button>
+                </form>
+              )}
+
+              {trainers.length > 0 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={trainerSearch}
+                    onChange={(e) => setTrainerSearch(e.target.value)}
+                    placeholder="নাম, স্কুল বা নাম্বার দিয়ে খুঁজুন..."
+                    className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-teal-100 dark:border-slate-700 bg-white dark:bg-[#121D22] text-sm outline-none focus:border-[#0E9AA3]"
+                  />
+                </div>
+              )}
+
+              {(() => {
+                const q = trainerSearch.trim().toLowerCase();
+                const filteredTrainers = !q
+                  ? trainers
+                  : trainers.filter(
+                      (tr) =>
+                        tr.name.toLowerCase().includes(q) ||
+                        tr.schoolName.toLowerCase().includes(q) ||
+                        tr.studyingIn.toLowerCase().includes(q) ||
+                        tr.phone.toLowerCase().includes(q)
+                    );
+
+                if (filteredTrainers.length === 0) {
+                  return (
+                    <div className="rounded-2xl border border-teal-100/80 dark:border-slate-800 bg-white dark:bg-[#121D22] p-10 text-center text-sm text-slate-500">
+                      {trainers.length === 0
+                        ? 'এখনো কোনো প্রশিক্ষকের তথ্য যুক্ত করা হয়নি।'
+                        : 'খুঁজে পাওয়া যায়নি। অন্য নাম বা স্কুল দিয়ে চেষ্টা করুন।'}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {filteredTrainers.map((tr) => (
+                      <div
+                        key={tr.id}
+                        className="rounded-2xl border border-teal-100/90 dark:border-slate-800 bg-white dark:bg-[#121D22] overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
+                      >
+                        <div className="p-4 space-y-3.5">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-teal-50 to-cyan-100 dark:from-[#19262C] dark:to-[#132227] border border-teal-200/80 dark:border-teal-800/70 overflow-hidden flex items-center justify-center shrink-0">
+                                {tr.photoUrl ? (
+                                  <SafeImage
+                                    src={tr.photoUrl}
+                                    alt={tr.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <User className="w-7 h-7 text-[#0E9AA3]" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="text-base font-bold text-slate-900 dark:text-white leading-snug break-words">
+                                  {tr.name}
+                                </h4>
+                                <span className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/60 text-[#087A82] dark:text-teal-300 text-[11px] font-semibold">
+                                  <BookOpen className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">{tr.studyingIn}</span>
+                                </span>
+                              </div>
+                            </div>
+
+                            {canEdit && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingTrainerId(tr.id);
+                                    setTrainerName(tr.name);
+                                    setTrainerPhoto(tr.photoUrl || '');
+                                    setTrainerSchool(tr.schoolName);
+                                    setTrainerStudy(tr.studyingIn);
+                                    setTrainerPhone(tr.phone);
+                                  }}
+                                  className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-slate-700 cursor-pointer"
+                                  title="সম্পাদনা"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTrainer(tr.id)}
+                                  className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                                  title="মুছে ফেলুন"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-2 text-xs">
+                            <div className="flex items-start gap-2 rounded-xl bg-[#F3F9FA] dark:bg-[#18262C] border border-teal-100/70 dark:border-slate-800 px-3 py-2">
+                              <GraduationCap className="w-4 h-4 text-[#0E9AA3] shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  কোন স্কুলের শিক্ষার্থী
+                                </p>
+                                <p className="font-semibold text-slate-800 dark:text-slate-100 break-words">
+                                  {tr.schoolName}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-2.5 bg-[#EBF7F8]/80 dark:bg-[#0E181D] border-t border-teal-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <span className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            {tr.phone}
+                          </span>
+                          <a
+                            href={`tel:${tr.phone}`}
+                            className="min-h-[32px] px-3 py-1 rounded-full bg-gradient-to-r from-[#087A82] to-[#14B5BE] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <Phone className="w-3 h-3" />
+                            <span>কল করুন</span>
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </>
           )}
         </div>
