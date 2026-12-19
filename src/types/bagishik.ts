@@ -1,4 +1,5 @@
 export type UserRole = 'union_admin' | 'sub_admin' | 'user';
+export type UserApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export interface UnionThemeStyle {
   id: string;
@@ -30,6 +31,7 @@ export interface AppUser {
   phone: string;
   photoUrl?: string;
   role: UserRole;
+  approvalStatus?: UserApprovalStatus;
   isBlocked: boolean;
   createdAt: string;
 }

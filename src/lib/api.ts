@@ -66,8 +66,25 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   throw new Error('সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।');
 }
 
+const BN_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function toAsciiPhoneDigits(raw: string): string {
+  return String(raw || '').replace(/[০-৯]/g, (d) => BN_DIGITS[d] ?? d);
+}
+
 export function formatWhatsAppHref(phone: string, text?: string): string {
-  const digits = String(phone || '').replace(/[^\d]/g, '');
+  const digits = toAsciiPhoneDigits(phone).replace(/[^\d]/g, '');
   const normalized = digits.startsWith('01') ? `88${digits}` : digits;
   const base = normalized ? `https://wa.me/${normalized}` : 'https://wa.me/';
   if (text) {

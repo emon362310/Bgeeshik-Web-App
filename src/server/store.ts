@@ -30,6 +30,7 @@ import {
   type UnionSchool,
   type UnionTrainer,
   type UnionTransaction,
+  type UserApprovalStatus,
 } from '../types/bagishik.ts';
 
 export interface StoredUser extends AppUser {
@@ -136,9 +137,68 @@ export function encryptCredential(plain: string): string {
   return `${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
 }
 
+const USER_PENDING_CRED_PREFIX = 'PENDING::';
+const USER_REJECTED_CRED_PREFIX = 'REJECTED::';
+
+function stripUserApprovalCredPrefix(raw: string): string {
+  if (raw.startsWith(USER_PENDING_CRED_PREFIX)) {
+    return raw.slice(USER_PENDING_CRED_PREFIX.length);
+  }
+  if (raw.startsWith(USER_REJECTED_CRED_PREFIX)) {
+    return raw.slice(USER_REJECTED_CRED_PREFIX.length);
+  }
+  return raw;
+}
+
+function packUserApprovalCredential(status: UserApprovalStatus | undefined, rawCred?: string): string {
+  const clean = stripUserApprovalCredPrefix(String(rawCred || ''));
+  if (status === 'pending') return `${USER_PENDING_CRED_PREFIX}${clean}`;
+  if (status === 'rejected') return `${USER_REJECTED_CRED_PREFIX}${clean}`;
+  return clean;
+}
+
+function unpackUserApprovalFromRow(u: Record<string, unknown>): {
+  approvalStatus: UserApprovalStatus;
+  encryptedCredential: string;
+} {
+  const rawCred = String(u.encrypted_credential || '');
+  let legacyStatus: UserApprovalStatus | null = null;
+  if (rawCred.startsWith(USER_PENDING_CRED_PREFIX)) {
+    legacyStatus = 'pending';
+  } else if (rawCred.startsWith(USER_REJECTED_CRED_PREFIX)) {
+    legacyStatus = 'rejected';
+  }
+  const cleanCred = stripUserApprovalCredPrefix(rawCred);
+  const colVal = String(u.approval_status || '').toLowerCase();
+  const approvalStatus: UserApprovalStatus =
+    colVal === 'pending' || colVal === 'approved' || colVal === 'rejected'
+      ? (colVal as UserApprovalStatus)
+      : legacyStatus || 'approved';
+  return { approvalStatus, encryptedCredential: cleanCred };
+}
+
+function mapSupabaseUserRow(u: Record<string, unknown>): StoredUser {
+  const { approvalStatus, encryptedCredential } = unpackUserApprovalFromRow(u);
+  return {
+    id: String(u.id),
+    unionId: String(u.union_id),
+    name: String(u.name || ''),
+    designation: String(u.designation || ''),
+    phone: String(u.phone || ''),
+    photoUrl: String(u.photo_url || ''),
+    passwordHash: String(u.password_hash || ''),
+    encryptedCredential,
+    role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
+    approvalStatus,
+    isBlocked: Boolean(u.is_blocked),
+    createdAt: String(u.created_at || new Date().toISOString()),
+  };
+}
+
 export function decryptCredential(token?: string): string | null {
   if (!token || typeof token !== 'string') return null;
-  const parts = token.split(':');
+  const cleanToken = stripUserApprovalCredPrefix(token);
+  const parts = cleanToken.split(':');
   if (parts.length !== 3) return null;
   const [ivHex, tagHex, dataHex] = parts;
   if (!ivHex || !tagHex || !dataHex) return null;
@@ -325,6 +385,9 @@ class BagishikStore {
             },
           },
           unions: parsed.unions && parsed.unions.length === 13 ? parsed.unions : initial.unions,
+          users: Array.isArray(parsed.users)
+            ? parsed.users.map((u) => ({ ...u, approvalStatus: u.approvalStatus || 'approved' }))
+            : [],
           sliderImages: parsed.sliderImages && parsed.sliderImages.length > 0 ? parsed.sliderImages : initial.sliderImages,
           committeeDirectors: Array.isArray(parsed.committeeDirectors)
             ? parsed.committeeDirectors
@@ -366,6 +429,7 @@ class BagishikStore {
 
   private lastBootstrapAt = 0;
   private activeBootstrapPromise: Promise<void> | null = null;
+  private usersApprovalColAvailable: boolean | null = null;
 
   public async ensureBootstrapReady(force = false): Promise<void> {
     if (!this.supabase) return;
@@ -583,19 +647,7 @@ class BagishikStore {
       if (!usersRes.error && usersRes.data) {
         this.state.users = mergeByUnion(
           this.state.users,
-          usersRes.data.map((u: Record<string, unknown>) => ({
-            id: String(u.id),
-            unionId: String(u.union_id),
-            name: String(u.name || ''),
-            designation: String(u.designation || ''),
-            phone: String(u.phone || ''),
-            photoUrl: String(u.photo_url || ''),
-            passwordHash: String(u.password_hash || ''),
-            encryptedCredential: String(u.encrypted_credential || ''),
-            role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
-            isBlocked: Boolean(u.is_blocked),
-            createdAt: String(u.created_at || new Date().toISOString()),
-          }))
+          usersRes.data.map((u: Record<string, unknown>) => mapSupabaseUserRow(u))
         );
       }
       if (!policiesRes.error && policiesRes.data) {
@@ -974,19 +1026,7 @@ class BagishikStore {
                   isBlocked: Boolean(u.is_blocked),
                 }))
               : this.state.unions,
-          users: remoteUsers.map((u: Record<string, unknown>) => ({
-            id: String(u.id),
-            unionId: String(u.union_id),
-            name: String(u.name || ''),
-            designation: String(u.designation || ''),
-            phone: String(u.phone || ''),
-            photoUrl: String(u.photo_url || ''),
-            passwordHash: String(u.password_hash || ''),
-            encryptedCredential: String(u.encrypted_credential || ''),
-            role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
-            isBlocked: Boolean(u.is_blocked),
-            createdAt: String(u.created_at || new Date().toISOString()),
-          })),
+          users: remoteUsers.map((u: Record<string, unknown>) => mapSupabaseUserRow(u)),
           passwordResetRequests: (resetsRes.data || []).map((r: Record<string, unknown>) => ({
             id: String(r.id),
             userId: String(r.user_id),
@@ -1607,19 +1647,7 @@ class BagishikStore {
         }));
       }
       if (!usersRes.error && Array.isArray(usersRes.data)) {
-        this.state.users = usersRes.data.map((u: Record<string, unknown>) => ({
-          id: String(u.id),
-          unionId: String(u.union_id),
-          name: String(u.name || ''),
-          designation: String(u.designation || ''),
-          phone: String(u.phone || ''),
-          photoUrl: String(u.photo_url || ''),
-          passwordHash: String(u.password_hash || ''),
-          encryptedCredential: String(u.encrypted_credential || ''),
-          role: (u.role as 'union_admin' | 'sub_admin' | 'user') || 'user',
-          isBlocked: Boolean(u.is_blocked),
-          createdAt: String(u.created_at || new Date().toISOString()),
-        }));
+        this.state.users = usersRes.data.map((u: Record<string, unknown>) => mapSupabaseUserRow(u));
       }
     };
     await Promise.race([
@@ -2019,7 +2047,9 @@ class BagishikStore {
 
   public async upsertUserInSupabase(user: StoredUser): Promise<{ ok: boolean; error?: string }> {
     if (!this.supabase) return { ok: true };
-    const { error } = await this.supabase.from('users').upsert({
+    const status: UserApprovalStatus = user.approvalStatus || 'approved';
+    const rawCred = stripUserApprovalCredPrefix(String(user.encryptedCredential || ''));
+    const baseRow = {
       id: user.id,
       union_id: user.unionId,
       name: user.name,
@@ -2027,12 +2057,35 @@ class BagishikStore {
       phone: user.phone,
       photo_url: user.photoUrl || '',
       password_hash: user.passwordHash,
-      encrypted_credential: user.encryptedCredential || '',
       role: user.role,
       is_blocked: user.isBlocked,
       created_at: user.createdAt,
+    };
+
+    if (this.usersApprovalColAvailable !== false) {
+      const { error } = await this.supabase.from('users').upsert({
+        ...baseRow,
+        encrypted_credential: rawCred,
+        approval_status: status,
+      });
+      if (!error) {
+        this.usersApprovalColAvailable = true;
+        this.lastSyncAt = new Date().toISOString();
+        this.lastSyncError = null;
+        return { ok: true };
+      }
+      if (/approval_status|schema cache|column/i.test(error.message)) {
+        this.usersApprovalColAvailable = false;
+      } else {
+        return { ok: false, error: error.message };
+      }
+    }
+
+    const { error: fallbackErr } = await this.supabase.from('users').upsert({
+      ...baseRow,
+      encrypted_credential: packUserApprovalCredential(status, rawCred),
     });
-    if (error) return { ok: false, error: error.message };
+    if (fallbackErr) return { ok: false, error: fallbackErr.message };
     this.lastSyncAt = new Date().toISOString();
     this.lastSyncError = null;
     return { ok: true };
@@ -2549,9 +2602,11 @@ class BagishikStore {
         const stage2: Array<PromiseLike<{ error: { message: string } | null }>> = [];
 
         if (s.users.length > 0) {
-          stage2.push(
-            client.from('users').upsert(
-              s.users.map((u) => ({
+          const buildUsersRows = (includeApprovalCol: boolean) =>
+            s.users.map((u) => {
+              const status: UserApprovalStatus = u.approvalStatus || 'approved';
+              const rawCred = stripUserApprovalCredPrefix(String(u.encryptedCredential || ''));
+              return {
                 id: u.id,
                 union_id: u.unionId,
                 name: u.name,
@@ -2559,12 +2614,31 @@ class BagishikStore {
                 phone: u.phone,
                 photo_url: u.photoUrl || '',
                 password_hash: u.passwordHash,
-                encrypted_credential: u.encryptedCredential || '',
+                encrypted_credential: includeApprovalCol
+                  ? rawCred
+                  : packUserApprovalCredential(status, rawCred),
+                ...(includeApprovalCol ? { approval_status: status } : {}),
                 role: u.role,
                 is_blocked: u.isBlocked,
                 created_at: u.createdAt,
-              }))
-            )
+              };
+            });
+          stage2.push(
+            (async () => {
+              if (this.usersApprovalColAvailable !== false) {
+                const res = await client.from('users').upsert(buildUsersRows(true));
+                if (!res.error) {
+                  this.usersApprovalColAvailable = true;
+                  return res;
+                }
+                if (/approval_status|schema cache|column/i.test(res.error.message)) {
+                  this.usersApprovalColAvailable = false;
+                } else {
+                  return res;
+                }
+              }
+              return client.from('users').upsert(buildUsersRows(false));
+            })()
           );
         }
 
@@ -2943,7 +3017,10 @@ class BagishikStore {
 
   public sanitizeUser(u: StoredUser): AppUser {
     const { passwordHash: _ignored, encryptedCredential: _ignoredCred, ...rest } = u;
-    return rest;
+    return {
+      ...rest,
+      approvalStatus: u.approvalStatus || 'approved',
+    };
   }
 
   public sanitizeAttendanceTeacher(t: StoredAttendanceTeacher): AttendanceTeacher {
@@ -3179,7 +3256,9 @@ class BagishikStore {
         client.from('slider_images').select('*').order('sort_order', { ascending: true }),
         client.from('committee_directors').select('*').order('sort_order', { ascending: true }),
         client.from('password_reset_requests').select('*'),
-        client.from('users').select('id, union_id, role'),
+        this.usersApprovalColAvailable === false
+          ? client.from('users').select('id, union_id, role, encrypted_credential')
+          : client.from('users').select('id, union_id, role, encrypted_credential, approval_status'),
         client.from('union_schools').select('id, union_id'),
         client.from('school_students').select('id, union_id'),
         client.from('union_members').select('id, union_id'),
@@ -3262,10 +3341,23 @@ class BagishikStore {
         }));
       }
 
+      let effectiveUsersRes = usersRes;
+      if (
+        effectiveUsersRes.error &&
+        /approval_status|schema cache|column/i.test(effectiveUsersRes.error.message)
+      ) {
+        this.usersApprovalColAvailable = false;
+        effectiveUsersRes = await client
+          .from('users')
+          .select('id, union_id, role, encrypted_credential');
+      } else if (!effectiveUsersRes.error && this.usersApprovalColAvailable === null) {
+        this.usersApprovalColAvailable = true;
+      }
+
       let reconciledIds = new Set<string>();
-      if (!usersRes.error && Array.isArray(usersRes.data)) {
+      if (!effectiveUsersRes.error && Array.isArray(effectiveUsersRes.data)) {
         const adminUnionIds = new Set(
-          usersRes.data
+          effectiveUsersRes.data
             .filter((u: Record<string, unknown>) => u.role === 'union_admin')
             .map((u: Record<string, unknown>) => String(u.union_id || ''))
         );
@@ -3311,11 +3403,21 @@ class BagishikStore {
           }))
         : this.state.transactions
       ).filter((item) => !reconciledIds.has(item.unionId));
-      const usersCount = !usersRes.error && Array.isArray(usersRes.data)
-        ? usersRes.data.filter(
-            (u: Record<string, unknown>) => !reconciledIds.has(String(u.union_id || ''))
-          ).length
-        : this.state.users.length;
+      const overviewUsersList = !effectiveUsersRes.error && Array.isArray(effectiveUsersRes.data)
+        ? effectiveUsersRes.data
+            .filter((u: Record<string, unknown>) => !reconciledIds.has(String(u.union_id || '')))
+            .map((u: Record<string, unknown>) => ({
+              role: String(u.role || 'user'),
+              approvalStatus: unpackUserApprovalFromRow(u).approvalStatus,
+            }))
+        : this.state.users.map((u) => ({
+            role: u.role,
+            approvalStatus: u.approvalStatus || 'approved',
+          }));
+      const usersCount = overviewUsersList.length;
+      const pendingUserApprovals = overviewUsersList.filter(
+        (u) => u.approvalStatus === 'pending'
+      ).length;
       const attTeachersList = (!attTeachersRes.error && Array.isArray(attTeachersRes.data)
         ? attTeachersRes.data.map((t: Record<string, unknown>) => ({
             union_id: String(t.union_id || ''),
@@ -3409,6 +3511,7 @@ class BagishikStore {
           totalEvents: events.length,
           totalMeetings: meetings.length,
           totalUsers: usersCount,
+          pendingUserApprovals,
           totalIncome,
           totalExpense,
           totalBalance: totalIncome - totalExpense,
@@ -3448,6 +3551,9 @@ class BagishikStore {
               totalEvents: s.events.length,
               totalMeetings: s.meetings.length,
               totalUsers: s.users.length,
+              pendingUserApprovals: s.users.filter(
+                (u) => (u.approvalStatus || 'approved') === 'pending'
+              ).length,
               totalIncome,
               totalExpense,
               totalBalance: totalIncome - totalExpense,

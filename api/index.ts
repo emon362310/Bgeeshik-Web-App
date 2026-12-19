@@ -25,6 +25,9 @@ export default async function handler(req: Request, res: Response): Promise<void
       pathOnly === '/api/bootstrap' ||
       pathOnly === '/api/auth/me' ||
       pathOnly === '/api/auth/register-union' ||
+      pathOnly === '/api/auth/register-user' ||
+      pathOnly === '/api/auth/login' ||
+      pathOnly === '/api/auth/forgot-password' ||
       pathOnly === '/api/union/dashboard' ||
       pathOnly === '/api/main-admin/status' ||
       pathOnly === '/api/main-admin/login' ||
@@ -38,6 +41,7 @@ export default async function handler(req: Request, res: Response): Promise<void
       /^\/api\/main-admin\/attendance\/records\/[^/]+$/.test(pathOnly) ||
       pathOnly === '/api/main-admin/directors' ||
       /^\/api\/main-admin\/directors\/[^/]+$/.test(pathOnly) ||
+      (req.method === 'PATCH' && /^\/api\/main-admin\/users\/[^/]+\/approval$/.test(pathOnly)) ||
       (req.method === 'DELETE' && /^\/api\/main-admin\/users\/[^/]+$/.test(pathOnly)) ||
       (req.method === 'DELETE' && /^\/api\/main-admin\/unions\/[^/]+\/users\/[^/]+$/.test(pathOnly)) ||
       (req.method === 'POST' && /^\/api\/main-admin\/unions\/[^/]+\/reset$/.test(pathOnly)) ||

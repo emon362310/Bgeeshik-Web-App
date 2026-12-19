@@ -90,8 +90,22 @@ function clearSessionCookie(res: Response, name: string): void {
   });
 }
 
+const BENGALI_TO_ASCII_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
 function normalizePhone(raw: string): string {
-  return String(raw || '').replace(/[^\d+]/g, '').trim();
+  const ascii = String(raw || '').replace(/[০-৯]/g, (d) => BENGALI_TO_ASCII_DIGITS[d] ?? d);
+  return ascii.replace(/[^\d+]/g, '').trim();
 }
 
 function verifyCsrf(req: Request, res: Response, next: NextFunction): void {
@@ -146,6 +160,20 @@ async function resolveAuthedUser(req: AuthedRequest, res: Response): Promise<Sto
     clearSessionCookie(res, USER_COOKIE_NAME);
     res.status(403).json({
       error: 'আপনার ইউনিয়ন বা অ্যাকাউন্ট সাময়িকভাবে মেইন এডমিন দ্বারা ব্লক করা হয়েছে।',
+    });
+    return null;
+  }
+  if (user.approvalStatus === 'pending') {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    res.status(403).json({
+      error: 'আপনার ইউজার অ্যাকাউন্টটি এখনো মেইন এডমিনের অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদনের পর লগইন করতে পারবেন।',
+    });
+    return null;
+  }
+  if (user.approvalStatus === 'rejected') {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    res.status(403).json({
+      error: 'আপনার ইউজার অ্যাকাউন্ট আবেদনটি মেইন এডমিন কর্তৃক বাতিল করা হয়েছে।',
     });
     return null;
   }
@@ -233,6 +261,23 @@ export function createApiApp(): Express {
       });
       return;
     }
+    if (user.approvalStatus === 'pending') {
+      clearSessionCookie(res, USER_COOKIE_NAME);
+      res.json({
+        user: null,
+        blockedMessage:
+          'আপনার ইউজার অ্যাকাউন্টটি এখনো মেইন এডমিনের অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদন হলে লগইন করতে পারবেন।',
+      });
+      return;
+    }
+    if (user.approvalStatus === 'rejected') {
+      clearSessionCookie(res, USER_COOKIE_NAME);
+      res.json({
+        user: null,
+        blockedMessage: 'আপনার ইউজার অ্যাকাউন্ট আবেদনটি মেইন এডমিন কর্তৃক বাতিল করা হয়েছে।',
+      });
+      return;
+    }
     res.json({ user: store.sanitizeUser(user) });
   });
 
@@ -243,8 +288,12 @@ export function createApiApp(): Express {
     const cleanDesignation = String(designation || '').trim();
     const cleanPhoto = String(photoUrl || '').trim();
 
-    if (!unionId || !cleanName || !cleanDesignation || !cleanPhone || !password) {
+    if (!unionId || !cleanName || !cleanDesignation || !password) {
       res.status(400).json({ error: 'অনুগ্রহ করে সকল প্রয়োজনীয় ঘর সঠিকভাবে পূরণ করুন।' });
+      return;
+    }
+    if (!cleanPhone || cleanPhone.replace(/[^\d]/g, '').length < 6) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সঠিক মোবাইল নাম্বার দিন।' });
       return;
     }
     if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
@@ -293,6 +342,7 @@ export function createApiApp(): Express {
       passwordHash: hashPassword(String(password)),
       encryptedCredential: encryptCredential(String(password)),
       role: 'union_admin',
+      approvalStatus: 'approved',
       isBlocked: false,
       createdAt: new Date().toISOString(),
     };
@@ -331,8 +381,12 @@ export function createApiApp(): Express {
     const cleanDesignation = String(designation || '').trim();
     const cleanPhoto = String(photoUrl || '').trim();
 
-    if (!unionId || !cleanName || !cleanDesignation || !cleanPhone || !password) {
+    if (!unionId || !cleanName || !cleanDesignation || !password) {
       res.status(400).json({ error: 'অনুগ্রহ করে পদবীসহ সকল প্রয়োজনীয় তথ্য সঠিকভাবে পূরণ করুন।' });
+      return;
+    }
+    if (!cleanPhone || cleanPhone.replace(/[^\d]/g, '').length < 6) {
+      res.status(400).json({ error: 'অনুগ্রহ করে সঠিক মোবাইল নাম্বার দিন।' });
       return;
     }
     if (cleanPhoto && !isSafeImageSource(cleanPhoto)) {
@@ -348,7 +402,7 @@ export function createApiApp(): Express {
       return;
     }
 
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -359,8 +413,14 @@ export function createApiApp(): Express {
       res.status(403).json({ error: 'এই ইউনিয়নটি সাময়িকভাবে ব্লক করা রয়েছে।' });
       return;
     }
-    if (state.users.some((u) => u.phone === cleanPhone)) {
-      res.status(409).json({ error: 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।' });
+    const existingByPhone = state.users.find((u) => u.phone === cleanPhone);
+    if (existingByPhone) {
+      res.status(409).json({
+        error:
+          existingByPhone.approvalStatus === 'pending'
+            ? 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি ইউজার আবেদন মেইন এডমিনের অনুমোদনের অপেক্ষায় রয়েছে।'
+            : 'এই মোবাইল নাম্বার দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে।',
+      });
       return;
     }
 
@@ -374,6 +434,7 @@ export function createApiApp(): Express {
       passwordHash: hashPassword(String(password)),
       encryptedCredential: encryptCredential(String(password)),
       role: 'user',
+      approvalStatus: 'pending',
       isBlocked: false,
       createdAt: new Date().toISOString(),
     };
@@ -392,13 +453,12 @@ export function createApiApp(): Express {
     state.users.push(newUser);
     store.saveLocalOnly();
 
-    const token = signToken({
-      sub: newUser.id,
-      type: 'user',
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    res.status(201).json({
+      pendingApproval: true,
+      message:
+        'আপনার ইউজার রেজিস্ট্রেশন আবেদনটি মেইন এডমিন প্যানেলে পাঠানো হয়েছে। মেইন এডমিন অনুমোদন করলে লগইন করতে পারবেন।',
+      user: store.sanitizeUser(newUser),
     });
-    setSessionCookie(res, USER_COOKIE_NAME, token, 30 * 24 * 60 * 60 * 1000);
-    res.status(201).json({ user: store.sanitizeUser(newUser) });
   });
 
   app.post('/api/auth/login', async (req, res) => {
@@ -406,11 +466,11 @@ export function createApiApp(): Express {
     const cleanPhone = normalizePhone(phone);
 
     if (!unionId || !cleanPhone || !password) {
-      res.status(400).json({ error: 'ইউনিয়ন, মোবাইল নাম্বার এবং পাসওয়ার্ড দিন।' });
+      res.status(400).json({ error: 'ইউনিয়ন, সঠিক মোবাইল নাম্বার এবং পাসওয়ার্ড দিন।' });
       return;
     }
 
-    await store.refreshFromSupabase(true);
+    await store.ensureUsersDirectoryReady();
     const state = store.getState();
     const union = state.unions.find((u) => u.id === unionId);
     if (!union) {
@@ -430,6 +490,23 @@ export function createApiApp(): Express {
 
     if (loginType === 'union' && user.role !== 'union_admin' && user.role !== 'sub_admin') {
       res.status(403).json({ error: 'এই অ্যাকাউন্টটি ইউনিয়ন এডমিন অ্যাকাউন্ট নয়। অনুগ্রহ করে ইউজার লগইন ব্যবহার করুন।' });
+      return;
+    }
+
+    if (user.approvalStatus === 'pending') {
+      res.status(403).json({
+        error:
+          'আপনার ইউজার অ্যাকাউন্টটি এখনো মেইন এডমিনের অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদন হলে লগইন করতে পারবেন।',
+        approvalStatus: 'pending',
+      });
+      return;
+    }
+
+    if (user.approvalStatus === 'rejected') {
+      res.status(403).json({
+        error: 'আপনার ইউজার অ্যাকাউন্ট আবেদনটি মেইন এডমিন কর্তৃক বাতিল করা হয়েছে।',
+        approvalStatus: 'rejected',
+      });
       return;
     }
 
@@ -464,6 +541,13 @@ export function createApiApp(): Express {
     const user = state.users.find((u) => u.phone === cleanPhone);
     if (!user) {
       res.status(404).json({ error: 'এই মোবাইল নাম্বার দিয়ে কোনো অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।' });
+      return;
+    }
+    if (user.approvalStatus === 'pending') {
+      res.status(403).json({
+        error:
+          'আপনার ইউজার অ্যাকাউন্টটি এখনো মেইন এডমিনের অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদনের পর পাসওয়ার্ড রিসেট করতে পারবেন।',
+      });
       return;
     }
     const union = state.unions.find((u) => u.id === user.unionId);
@@ -1311,6 +1395,12 @@ export function createApiApp(): Express {
     }
     if (target.role === 'union_admin') {
       res.status(400).json({ error: 'মূল ইউনিয়ন এডমিনের রোল পরিবর্তন করা যাবে না।' });
+      return;
+    }
+    if (target.approvalStatus === 'pending' || target.approvalStatus === 'rejected') {
+      res.status(400).json({
+        error: 'মেইন এডমিন কর্তৃক ইউজার অনুমোদন করার পরই কেবল সাব-এডমিন করা যাবে।',
+      });
       return;
     }
     const prevRole = target.role;
@@ -2256,6 +2346,18 @@ export function createApiApp(): Express {
       }
     }
     if (req.body?.isBlocked !== undefined) user.isBlocked = Boolean(req.body.isBlocked);
+    if (
+      req.body?.approvalStatus === 'pending' ||
+      req.body?.approvalStatus === 'approved' ||
+      req.body?.approvalStatus === 'rejected'
+    ) {
+      if (user.role === 'union_admin' && req.body.approvalStatus !== 'approved') {
+        res.status(400).json({ error: 'ইউনিয়ন এডমিন সবসময় অনুমোদিত থাকবে।' });
+        return;
+      }
+      user.approvalStatus = req.body.approvalStatus;
+      if (req.body.approvalStatus === 'approved') user.isBlocked = false;
+    }
     const supaRes = await store.upsertUserInSupabase(user);
     if (!supaRes.ok) {
       res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
@@ -2334,6 +2436,7 @@ export function createApiApp(): Express {
         const { passwordHash, encryptedCredential, ...safeFields } = u;
         return {
           ...safeFields,
+          approvalStatus: u.approvalStatus || 'approved',
           photoUrl: u.photoUrl || '',
           unionName: union?.name || u.unionId,
           unionSerialNo: union?.serialNo ?? 99,
@@ -2389,6 +2492,7 @@ export function createApiApp(): Express {
       passwordHash: hashPassword(String(password)),
       encryptedCredential: encryptCredential(String(password)),
       role: chosenRole,
+      approvalStatus: 'approved',
       isBlocked: false,
       createdAt: new Date().toISOString(),
     };
@@ -2414,7 +2518,17 @@ export function createApiApp(): Express {
       res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
       return;
     }
-    const { name, designation, phone, photoUrl, role, isBlocked, newPassword, unionId } = req.body || {};
+    const {
+      name,
+      designation,
+      phone,
+      photoUrl,
+      role,
+      approvalStatus,
+      isBlocked,
+      newPassword,
+      unionId,
+    } = req.body || {};
     if (name !== undefined && String(name).trim()) user.name = String(name).trim();
     if (designation !== undefined) user.designation = String(designation).trim();
     if (unionId !== undefined) {
@@ -2451,6 +2565,18 @@ export function createApiApp(): Express {
           await store.upsertUnionInSupabase(targetUnion);
         }
       }
+    }
+    if (
+      approvalStatus === 'pending' ||
+      approvalStatus === 'approved' ||
+      approvalStatus === 'rejected'
+    ) {
+      if (user.role === 'union_admin' && approvalStatus !== 'approved') {
+        res.status(400).json({ error: 'ইউনিয়ন এডমিন সবসময় অনুমোদিত থাকবে।' });
+        return;
+      }
+      user.approvalStatus = approvalStatus;
+      if (approvalStatus === 'approved') user.isBlocked = false;
     }
     if (isBlocked !== undefined) user.isBlocked = Boolean(isBlocked);
     if (newPassword !== undefined && String(newPassword).trim()) {
@@ -2515,6 +2641,40 @@ export function createApiApp(): Express {
     user.isBlocked = !user.isBlocked;
     const supaRes = await store.upsertUserInSupabase(user);
     if (!supaRes.ok) {
+      res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
+      return;
+    }
+    store.saveLocalOnly();
+    res.json({ user: store.sanitizeUser(user) });
+  });
+
+  app.patch('/api/main-admin/users/:id/approval', requireMainAdminAuth, async (req, res) => {
+    const nextStatus = req.body?.approvalStatus;
+    if (nextStatus !== 'approved' && nextStatus !== 'rejected' && nextStatus !== 'pending') {
+      res.status(400).json({ error: 'সঠিক অনুমোদন স্ট্যাটাস নির্বাচন করুন।' });
+      return;
+    }
+    await store.ensureUsersDirectoryReady();
+    const state = store.getState();
+    const user = state.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'ব্যবহারকারী পাওয়া যায়নি।' });
+      return;
+    }
+    if (user.role === 'union_admin' && nextStatus !== 'approved') {
+      res.status(400).json({ error: 'মূল ইউনিয়ন এডমিন অ্যাকাউন্ট বাতিল করা যাবে না।' });
+      return;
+    }
+    const prevStatus = user.approvalStatus || 'approved';
+    const prevBlocked = user.isBlocked;
+    user.approvalStatus = nextStatus;
+    if (nextStatus === 'approved') {
+      user.isBlocked = false;
+    }
+    const supaRes = await store.upsertUserInSupabase(user);
+    if (!supaRes.ok) {
+      user.approvalStatus = prevStatus;
+      user.isBlocked = prevBlocked;
       res.status(500).json({ error: supaRes.error || 'Supabase-এ আপডেট ব্যর্থ হয়েছে।' });
       return;
     }

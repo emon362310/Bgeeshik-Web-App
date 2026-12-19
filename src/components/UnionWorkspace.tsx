@@ -2819,7 +2819,9 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
               </div>
 
               <div className="space-y-3">
-                {unionUsers.map((u) => (
+                {unionUsers
+                  .filter((u) => (u.approvalStatus || 'approved') === 'approved')
+                  .map((u) => (
                   <div
                     key={u.id}
                     className="relative overflow-hidden bg-gradient-to-br from-[#CFEFF3] via-[#BDE5EB] to-[#AADCE4] dark:from-[#10242B] dark:via-[#132B33] dark:to-[#16343E] rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 p-4 pl-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-[0_8px_22px_rgba(8,122,130,0.12)] hover:shadow-[0_12px_28px_rgba(8,122,130,0.18)] transition-all"

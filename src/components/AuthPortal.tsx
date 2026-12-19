@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Building2,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Eye,
   EyeOff,
@@ -16,7 +18,13 @@ import {
   User,
   UserPlus,
 } from 'lucide-react';
-import { apiFetch, copyTextToClipboard, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
+import {
+  apiFetch,
+  copyTextToClipboard,
+  formatWhatsAppHref,
+  readFileAsResizedDataUrl,
+  toAsciiPhoneDigits,
+} from '../lib/api.ts';
 import { NAV_SPRING, SHEET_TRANSITION } from '../lib/motionPresets.ts';
 import type { AppUser, GlobalSettings, PasswordResetRequest } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
@@ -111,18 +119,64 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     adminWhatsapp: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [pendingRegistrationNotice, setPendingRegistrationNotice] = useState<string | null>(null);
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const pickedUnion = unions.find((u) => u.id === unionId);
+    if (registerMode === 'union' && pickedUnion?.isClaimed) {
+      onToast(
+        'error',
+        'এই ইউনিয়নটি ইতিমধ্যে নিবন্ধিত। অনুগ্রহ করে "ইউজার রেজিস্ট্রার" বাটনে ক্লিক করে ইউজার হিসেবে রেজিস্ট্রার করুন।'
+      );
+      return;
+    }
+    const cleanPhone = toAsciiPhoneDigits(phone).replace(/[^\d+]/g, '').trim();
+    if (!cleanPhone || cleanPhone.replace(/[^\d]/g, '').length < 6) {
+      onToast('error', 'অনুগ্রহ করে সঠিক মোবাইল নাম্বার দিন।');
+      return;
+    }
     setLoading(true);
     try {
       const endpoint =
         registerMode === 'union' ? '/api/auth/register-union' : '/api/auth/register-user';
-      const payload = { unionId, name, designation, phone, photoUrl, password, confirmPassword };
-      const res = await apiFetch<{ user: AppUser }>(endpoint, {
+      const payload = {
+        unionId,
+        name,
+        designation,
+        phone: cleanPhone,
+        photoUrl,
+        password,
+        confirmPassword,
+      };
+      const res = await apiFetch<{
+        user: AppUser;
+        pendingApproval?: boolean;
+        message?: string;
+      }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (res.pendingApproval) {
+        const notice =
+          res.message ||
+          'আপনার ইউজার রেজিস্ট্রেশন আবেদনটি মেইন এডমিন প্যানেলে পাঠানো হয়েছে। মেইন এডমিন অনুমোদন করলে লগইন করতে পারবেন।';
+        setPendingRegistrationNotice(notice);
+        setLoginMode('user');
+        setLoginUnionId(unionId);
+        setLoginPhone(cleanPhone);
+        setLoginPassword('');
+        setName('');
+        setDesignation('');
+        setPhone('');
+        setPhotoUrl('');
+        setPassword('');
+        setConfirmPassword('');
+        setStep('login');
+        onToast('success', notice);
+        return;
+      }
+      setPendingRegistrationNotice(null);
       onToast('success', 'অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!');
       onAuthenticated(res.user);
     } catch (err: unknown) {
@@ -135,6 +189,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanPhone = toAsciiPhoneDigits(loginPhone).replace(/[^\d+]/g, '').trim();
     setLoading(true);
     try {
       const res = await apiFetch<{ user: AppUser }>('/api/auth/login', {
@@ -142,10 +197,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         body: JSON.stringify({
           loginType: loginMode,
           unionId: loginUnionId,
-          phone: loginPhone,
+          phone: cleanPhone,
           password: loginPassword,
         }),
       });
+      setPendingRegistrationNotice(null);
       onToast('success', 'সফলভাবে লগইন হয়েছে!');
       onAuthenticated(res.user);
     } catch (err: unknown) {
@@ -158,6 +214,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanPhone = toAsciiPhoneDigits(forgotPhone).replace(/[^\d+]/g, '').trim();
     setLoading(true);
     try {
       const res = await apiFetch<{
@@ -165,7 +222,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         adminWhatsapp: string;
       }>('/api/auth/forgot-password', {
         method: 'POST',
-        body: JSON.stringify({ phone: forgotPhone }),
+        body: JSON.stringify({ phone: cleanPhone }),
       });
       setResetResult(res);
       onToast('success', 'পাসওয়ার্ড রিসেট রিকোয়েস্ট সফলভাবে তৈরি হয়েছে!');
@@ -471,20 +528,34 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     {registerMode === 'union' && (() => {
                       const picked = unions.find((u) => u.id === unionId);
                       if (!picked) return null;
-                      return (
-                        <p
-                          className={`mt-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg inline-block ${
-                            picked.isClaimed
-                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                          }`}
-                        >
-                          {picked.isClaimed
-                            ? 'এই ইউনিয়নটি ইতিমধ্যে নিবন্ধিত — নতুন ইউজার হিসেবে রেজিস্ট্রার করুন।'
-                            : 'এই ইউনিয়নটি অনিবন্ধিত — নতুন ইউনিয়ন এডমিন হিসেবে রেজিস্ট্রেশন করা যাবে।'}
+                      return picked.isClaimed ? (
+                        <div className="mt-1.5 p-2.5 rounded-xl bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium">
+                            এই ইউনিয়নটি ইতিমধ্যে নিবন্ধিত — নতুন ইউজার হিসেবে রেজিস্ট্রার করুন।
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setRegisterMode('user')}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <span>ইউজার রেজিস্ট্রারে যান</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg inline-block bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                          এই ইউনিয়নটি অনিবন্ধিত — নতুন ইউনিয়ন এডমিন হিসেবে রেজিস্ট্রেশন করা যাবে।
                         </p>
                       );
                     })()}
+                    {registerMode === 'user' && (
+                      <p className="mt-1.5 text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-teal-50 text-[#0A7D86] dark:bg-teal-950/40 dark:text-teal-300 inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          ইউজার হিসেবে রেজিস্ট্রেশনের পর মেইন এডমিন অনুমোদন করলে লগইন করতে পারবেন।
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   {/* ২ - আপনার নাম */}
@@ -654,6 +725,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     </button>
                   </p>
                 </div>
+
+                {pendingRegistrationNotice && (
+                  <div className="mb-4 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold">আবেদন অনুমোদনের অপেক্ষায় রয়েছে</p>
+                      <p className="leading-relaxed">{pendingRegistrationNotice}</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Union Login vs User Login */}
                 <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#EEF6F7] dark:bg-[#19262C] mb-5">

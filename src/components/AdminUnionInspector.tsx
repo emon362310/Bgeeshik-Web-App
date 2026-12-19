@@ -45,6 +45,7 @@ import {
   type UnionSchool,
   type UnionTrainer,
   type UnionTransaction,
+  type UserApprovalStatus,
   type UserRole,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
@@ -962,6 +963,27 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
       await reloadBoth();
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'আপডেট ব্যর্থ হয়েছে।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUserApproval = async (id: string, approvalStatus: UserApprovalStatus) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/users/${id}/approval`, {
+        method: 'PATCH',
+        body: JSON.stringify({ approvalStatus }),
+      });
+      onToast(
+        'success',
+        approvalStatus === 'approved'
+          ? 'ইউজার অ্যাকাউন্ট অনুমোদিত হয়েছে!'
+          : 'ইউজার আবেদন বাতিল করা হয়েছে।'
+      );
+      await reloadBoth();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'অনুমোদন পরিবর্তন ব্যর্থ হয়েছে।');
     } finally {
       setBusy(false);
     }
@@ -3757,12 +3779,48 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                       ? 'সাব-এডমিন'
                                       : 'সদস্য'}
                                   </span>
+                                  {(u.approvalStatus || 'approved') === 'pending' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 text-[10px] font-bold">
+                                      অনুমোদনের অপেক্ষায়
+                                    </span>
+                                  )}
+                                  {(u.approvalStatus || 'approved') === 'rejected' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 text-[10px] font-bold">
+                                      বাতিলকৃত
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-slate-500 font-mono mt-0.5">
                                   {u.phone} · {u.designation || 'পদবী নেই'}
                                 </p>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {u.role !== 'union_admin' &&
+                                  (u.approvalStatus || 'approved') !== 'approved' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => void handleUserApproval(u.id, 'approved')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                        title="অনুমোদন করুন"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>অনুমোদন</span>
+                                      </button>
+                                      {(u.approvalStatus || 'approved') === 'pending' && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => void handleUserApproval(u.id, 'rejected')}
+                                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer disabled:opacity-60"
+                                          title="বাতিল করুন"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
                                 <button
                                   type="button"
                                   onClick={() => {

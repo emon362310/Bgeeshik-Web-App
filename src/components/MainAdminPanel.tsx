@@ -31,6 +31,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -58,6 +59,7 @@ type AdminSection =
   | 'rankings'
   | 'unions'
   | 'users'
+  | 'userApprovals'
   | 'teacherApprovals'
   | 'teachers'
   | 'attendance'
@@ -84,6 +86,7 @@ interface OverviewPayload {
     totalEvents: number;
     totalMeetings: number;
     totalUsers: number;
+    pendingUserApprovals?: number;
     totalIncome: number;
     totalExpense: number;
     totalBalance: number;
@@ -987,6 +990,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
       badge: overview?.totals.totalUsers || 0,
     },
     {
+      id: 'userApprovals',
+      label: 'ইউজার অনুমোদন',
+      icon: <UserPlus className="w-4 h-4" />,
+      badge: overview?.totals.pendingUserApprovals || 0,
+    },
+    {
       id: 'teacherApprovals',
       label: 'শিক্ষক অনুমোদন',
       icon: <UserCheck className="w-4 h-4" />,
@@ -1031,6 +1040,10 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     users: {
       title: 'সকল ইউনিয়নের এডমিন ও ইউজার তালিকা',
       subtitle: 'প্রতিটি ইউনিয়নের এডমিন ও ইউজারদের নাম, ছবি, নাম্বার ও পাসওয়ার্ড দেখুন এবং পরিচালনা করুন।',
+    },
+    userApprovals: {
+      title: 'ইউজার অ্যাকাউন্ট অনুমোদন',
+      subtitle: 'নতুন নিবন্ধিত সাধারণ ইউজারদের আবেদন যাচাই করে অনুমোদন বা বাতিল করুন। অনুমোদনের পরই ইউজার লগইন করতে পারবেন।',
     },
     teacherApprovals: {
       title: 'শিক্ষক অ্যাকাউন্ট অনুমোদন',
@@ -1917,6 +1930,20 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                  ============================================================ */}
               {section === 'users' && (
                 <AdminUsersDirectory
+                  mode="directory"
+                  unions={overview.unions}
+                  searchQuery={searchQuery}
+                  onRefreshOverview={loadOverview}
+                  onToast={onToast}
+                />
+              )}
+
+              {/* ============================================================
+                  3B2. REGISTERED USERS APPROVAL QUEUE
+                 ============================================================ */}
+              {section === 'userApprovals' && (
+                <AdminUsersDirectory
+                  mode="approvals"
                   unions={overview.unions}
                   searchQuery={searchQuery}
                   onRefreshOverview={loadOverview}

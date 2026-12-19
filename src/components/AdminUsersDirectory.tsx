@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  Clock,
   Copy,
   Eye,
   EyeOff,
@@ -23,11 +24,13 @@ import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/
 import type {
   AdminUserDirectoryEntry,
   UnionInfo,
+  UserApprovalStatus,
   UserRole,
 } from '../types/bagishik.ts';
 import { SafeImage } from './CommonUI.tsx';
 
 interface AdminUsersDirectoryProps {
+  mode?: 'directory' | 'approvals';
   unions: UnionInfo[];
   searchQuery?: string;
   onRefreshOverview: () => Promise<void>;
@@ -69,6 +72,7 @@ function writeCachedAdminUsers(list: AdminUserDirectoryEntry[]) {
 }
 
 export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
+  mode = 'directory',
   unions,
   searchQuery = '',
   onRefreshOverview,
@@ -81,7 +85,14 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
   // Filters
   const [unionFilter, setUnionFilter] = useState<string>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | UserApprovalStatus>(() =>
+    mode === 'approvals' ? 'pending' : 'all'
+  );
   const [localSearch, setLocalSearch] = useState('');
+
+  useEffect(() => {
+    setStatusFilter(mode === 'approvals' ? 'pending' : 'all');
+  }, [mode]);
 
   // Revealed password state map
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -134,6 +145,8 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
     return users.filter((u) => {
       if (unionFilter !== 'all' && u.unionId !== unionFilter) return false;
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      const approval = u.approvalStatus || 'approved';
+      if (statusFilter !== 'all' && approval !== statusFilter) return false;
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
@@ -142,7 +155,7 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
         u.designation.toLowerCase().includes(q)
       );
     });
-  }, [users, unionFilter, roleFilter, localSearch, searchQuery]);
+  }, [users, unionFilter, roleFilter, statusFilter, localSearch, searchQuery]);
 
   const counts = useMemo(() => {
     return {
@@ -151,6 +164,9 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
       subAdmin: users.filter((u) => u.role === 'sub_admin').length,
       general: users.filter((u) => u.role === 'user').length,
       blocked: users.filter((u) => u.isBlocked).length,
+      pending: users.filter((u) => (u.approvalStatus || 'approved') === 'pending').length,
+      approved: users.filter((u) => (u.approvalStatus || 'approved') === 'approved').length,
+      rejected: users.filter((u) => (u.approvalStatus || 'approved') === 'rejected').length,
     };
   }, [users]);
 
@@ -205,6 +221,35 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
       await Promise.all([loadUsers(), onRefreshOverview()]);
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'পরিবর্তন ব্যর্থ হয়েছে।');
+    }
+  };
+
+  const handleApproval = async (id: string, approvalStatus: UserApprovalStatus) => {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/main-admin/users/${id}/approval`, {
+        method: 'PATCH',
+        body: JSON.stringify({ approvalStatus }),
+      });
+      try {
+        localStorage.removeItem('bagishik_admin_overview_v1');
+        localStorage.removeItem('bagishik_admin_users_v1');
+      } catch {
+        // ignore
+      }
+      onToast(
+        'success',
+        approvalStatus === 'approved'
+          ? 'ইউজার অ্যাকাউন্ট অনুমোদিত হয়েছে! এখন ইউজার লগইন করতে পারবেন।'
+          : approvalStatus === 'rejected'
+          ? 'ইউজার আবেদনটি বাতিল করা হয়েছে।'
+          : 'ইউজার স্ট্যাটাস অপেক্ষমাণ করা হয়েছে।'
+      );
+      await Promise.all([loadUsers(), onRefreshOverview()]);
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'অনুমোদন পরিবর্তন ব্যর্থ হয়েছে।');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -267,13 +312,22 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
     <div className="space-y-5">
       {/* Top KPI Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        {[
-          { label: 'মোট অ্যাকাউন্ট', val: counts.total, color: 'text-[#6D4AFF]' },
-          { label: 'ইউনিয়ন এডমিন', val: counts.unionAdmin, color: 'text-emerald-600' },
-          { label: 'সাব-এডমিন', val: counts.subAdmin, color: 'text-sky-600' },
-          { label: 'সাধারণ ইউজার', val: counts.general, color: 'text-slate-700 dark:text-slate-200' },
-          { label: 'ব্লককৃত', val: counts.blocked, color: 'text-rose-600' },
-        ].map((item) => (
+        {(mode === 'approvals'
+          ? [
+              { label: 'অপেক্ষমাণ আবেদন', val: counts.pending, color: 'text-amber-600' },
+              { label: 'অনুমোদিত ইউজার', val: counts.approved, color: 'text-emerald-600' },
+              { label: 'বাতিলকৃত আবেদন', val: counts.rejected, color: 'text-rose-600' },
+              { label: 'সাধারণ ইউজার', val: counts.general, color: 'text-[#6D4AFF]' },
+              { label: 'মোট অ্যাকাউন্ট', val: counts.total, color: 'text-slate-700 dark:text-slate-200' },
+            ]
+          : [
+              { label: 'মোট অ্যাকাউন্ট', val: counts.total, color: 'text-[#6D4AFF]' },
+              { label: 'অনুমোদনের অপেক্ষায়', val: counts.pending, color: 'text-amber-600' },
+              { label: 'ইউনিয়ন এডমিন', val: counts.unionAdmin, color: 'text-emerald-600' },
+              { label: 'সাধারণ ইউজার', val: counts.general, color: 'text-slate-700 dark:text-slate-200' },
+              { label: 'ব্লককৃত', val: counts.blocked, color: 'text-rose-600' },
+            ]
+        ).map((item) => (
           <div
             key={item.label}
             className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-xs"
@@ -324,6 +378,17 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
               <option value="union_admin">ইউনিয়ন এডমিন</option>
               <option value="sub_admin">সাব-এডমিন</option>
               <option value="user">সাধারণ ইউজার</option>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | UserApprovalStatus)}
+              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs outline-none focus:border-[#6D4AFF]"
+            >
+              <option value="all">সকল অনুমোদন স্ট্যাটাস ({counts.total})</option>
+              <option value="pending">অনুমোদনের অপেক্ষায় ({counts.pending})</option>
+              <option value="approved">অনুমোদিত ({counts.approved})</option>
+              <option value="rejected">বাতিলকৃত ({counts.rejected})</option>
             </select>
           </div>
 
@@ -625,6 +690,22 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
                               )}
                               {ROLE_LABELS[u.role]}
                             </span>
+                            {(u.approvalStatus || 'approved') === 'pending' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                অনুমোদনের অপেক্ষায়
+                              </span>
+                            )}
+                            {(u.approvalStatus || 'approved') === 'rejected' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                                বাতিলকৃত
+                              </span>
+                            )}
+                            {mode === 'approvals' && (u.approvalStatus || 'approved') === 'approved' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                                অনুমোদিত
+                              </span>
+                            )}
                             {u.isBlocked && (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
                                 ব্লককৃত
@@ -686,6 +767,44 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* Approval Action Bar for Pending / Rejected Users */}
+                    {u.role !== 'union_admin' &&
+                      ((u.approvalStatus || 'approved') !== 'approved' || mode === 'approvals') && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-900/50">
+                          <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                            {(u.approvalStatus || 'approved') === 'pending'
+                              ? 'ইউজার রেজিস্ট্রেশন অনুমোদন করুন'
+                              : (u.approvalStatus || 'approved') === 'rejected'
+                              ? 'বাতিলকৃত আবেদন — চাইলে পুনরায় অনুমোদন করতে পারেন'
+                              : 'ইতিমধ্যে অনুমোদিত অ্যাকাউন্ট'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(u.approvalStatus || 'approved') !== 'approved' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleApproval(u.id, 'approved')}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>অনুমোদন করুন</span>
+                              </button>
+                            )}
+                            {(u.approvalStatus || 'approved') === 'pending' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleApproval(u.id, 'rejected')}
+                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>বাতিল করুন</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                     {/* Credentials Info Box: Number + Password */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">

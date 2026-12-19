@@ -102,6 +102,7 @@ create table if not exists public.users (
   password_hash text not null,
   encrypted_credential text not null default '',
   role text not null check (role in ('union_admin', 'sub_admin', 'user')),
+  approval_status text not null default 'approved' check (approval_status in ('pending', 'approved', 'rejected')),
   is_blocked boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -109,11 +110,13 @@ create table if not exists public.users (
 
 alter table public.users add column if not exists photo_url text not null default '';
 alter table public.users add column if not exists encrypted_credential text not null default '';
+alter table public.users add column if not exists approval_status text not null default 'approved';
 alter table public.users add column if not exists updated_at timestamptz not null default now();
 
 create index if not exists idx_users_union_id on public.users(union_id);
 create index if not exists idx_users_phone on public.users(phone);
 create index if not exists idx_users_role on public.users(role);
+create index if not exists idx_users_approval_status on public.users(approval_status);
 
 drop trigger if exists trg_users_updated_at on public.users;
 create trigger trg_users_updated_at
