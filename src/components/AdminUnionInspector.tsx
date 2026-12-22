@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -26,7 +26,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { apiFetch, formatBdt, readFileAsResizedDataUrl, toBengaliDigits } from '../lib/api.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import {
   type AppUser,
@@ -49,7 +49,10 @@ import {
   type UserRole,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
-import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx';
+
+const FinanceInvoiceModal = lazy(() =>
+  import('./FinanceInvoiceModal.tsx').then((m) => ({ default: m.FinanceInvoiceModal }))
+);
 
 export type AdminUnionTab =
   | 'info'
@@ -3877,15 +3880,17 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
       )}
       </AnimatePresence>
 
-      {unionDetail && (
-        <FinanceInvoiceModal
-          open={invoiceOpen}
-          onClose={() => setInvoiceOpen(false)}
-          union={unionDetail.union}
-          scopeTitle={`${unionDetail.union.name} — চূড়ান্ত আর্থিক হিসাব`}
-          transactions={unionDetail.transactions}
-          onToast={onToast}
-        />
+      {unionDetail && invoiceOpen && (
+        <Suspense fallback={null}>
+          <FinanceInvoiceModal
+            open={invoiceOpen}
+            onClose={() => setInvoiceOpen(false)}
+            union={unionDetail.union}
+            scopeTitle={`${unionDetail.union.name} — চূড়ান্ত আর্থিক হিসাব`}
+            transactions={unionDetail.transactions}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {confirmAction && unionDetail && (

@@ -79,6 +79,12 @@ const BN_DIGITS: Record<string, string> = {
   '৯': '9',
 };
 
+const BN_DIGIT_CHARS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function toBengaliDigits(value: string | number): string {
+  return String(value).replace(/\d/g, (d) => BN_DIGIT_CHARS[Number(d)] ?? d);
+}
+
 export function toAsciiPhoneDigits(raw: string): string {
   return String(raw || '').replace(/[০-৯]/g, (d) => BN_DIGITS[d] ?? d);
 }

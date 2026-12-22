@@ -1,18 +1,34 @@
-import { useCallback, useEffect, useState } from 'react';
-import { MotionConfig, motion } from 'motion/react';
-import { AuthPortal } from './components/AuthPortal.tsx';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { ToastBanner, type ToastMessage } from './components/CommonUI.tsx';
-import { MainAdminPanel } from './components/MainAdminPanel.tsx';
 import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
-import { UnionWorkspace } from './components/UnionWorkspace.tsx';
+import { RouteFallbackSkeleton } from './components/SkeletonLoaders.tsx';
 import { apiFetch } from './lib/api.ts';
-import { VIEW_TRANSITION } from './lib/motionPresets.ts';
+import {
+  CACHE_KEYS,
+  CACHE_TTL,
+  clearAllPrivateUserCaches,
+  dedupeFetch,
+  readCache,
+  writeCache,
+} from './lib/cache.ts';
 import {
   DEFAULT_LOGO_URL,
   UNION_LIST,
   type AppUser,
   type GlobalSettings,
 } from './types/bagishik.ts';
+
+// Route-level code splitting: login, union workspace, and main admin panel load on demand
+const AuthPortal = lazy(() =>
+  import('./components/AuthPortal.tsx').then((m) => ({ default: m.AuthPortal }))
+);
+const UnionWorkspace = lazy(() =>
+  import('./components/UnionWorkspace.tsx').then((m) => ({ default: m.UnionWorkspace }))
+);
+const MainAdminPanel = lazy(() =>
+  import('./components/MainAdminPanel.tsx').then((m) => ({ default: m.MainAdminPanel }))
+);
 
 interface BootstrapPayload {
   globalSettings: GlobalSettings;
@@ -25,7 +41,7 @@ interface BootstrapPayload {
   }>;
 }
 
-const BOOTSTRAP_CACHE_KEY = 'bagishik_bootstrap_cache_v1';
+const LEGACY_BOOTSTRAP_CACHE_KEY = 'bagishik_bootstrap_cache_v1';
 const USER_CACHE_KEY = 'bagishik_user_cache_v1';
 
 const FALLBACK_BOOTSTRAP: BootstrapPayload = {
@@ -55,8 +71,16 @@ const FALLBACK_BOOTSTRAP: BootstrapPayload = {
 };
 
 function readInitialBootstrap(): BootstrapPayload {
+  const cached = readCache<BootstrapPayload>(CACHE_KEYS.bootstrap);
+  if (
+    cached?.data?.globalSettings &&
+    Array.isArray(cached.data.unions) &&
+    cached.data.unions.length > 0
+  ) {
+    return cached.data;
+  }
   try {
-    const raw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    const raw = localStorage.getItem(LEGACY_BOOTSTRAP_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as BootstrapPayload;
       if (parsed?.globalSettings && Array.isArray(parsed?.unions) && parsed.unions.length > 0) {
@@ -131,26 +155,38 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const refreshInitialData = useCallback(async () => {
+  const refreshInitialData = useCallback(async (forceBootstrap = false) => {
     try {
-      const [bootResult, meResult] = await Promise.allSettled([
-        apiFetch<BootstrapPayload>('/api/bootstrap'),
-        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me'),
-      ]);
+      const cachedBoot = readCache<BootstrapPayload>(CACHE_KEYS.bootstrap);
+      const shouldFetchBoot = forceBootstrap || !cachedBoot || !cachedBoot.isFresh;
 
-      if (bootResult.status === 'fulfilled') {
+      const bootTask = shouldFetchBoot
+        ? dedupeFetch(CACHE_KEYS.bootstrap, () => apiFetch<BootstrapPayload>('/api/bootstrap'))
+        : Promise.resolve(cachedBoot.data);
+
+      const meTask = dedupeFetch('auth:me', () =>
+        apiFetch<{ user: AppUser | null; blockedMessage?: string }>('/api/auth/me')
+      );
+
+      const [bootResult, meResult] = await Promise.allSettled([bootTask, meTask]);
+
+      if (bootResult.status === 'fulfilled' && bootResult.value) {
         const bootRes = bootResult.value;
         setBootstrap(bootRes);
-        try {
-          localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(bootRes));
-        } catch {
-          // ignore quota errors
+        if (shouldFetchBoot) {
+          writeCache(CACHE_KEYS.bootstrap, bootRes, CACHE_TTL.bootstrap);
         }
       }
 
       if (meResult.status === 'fulfilled') {
         const meRes = meResult.value;
-        setCurrentUser(meRes.user);
+        setCurrentUser((prev) => {
+          // If the authenticated user changed or logged out, isolate private caches
+          if ((prev && !meRes.user) || (prev && meRes.user && prev.id !== meRes.user.id)) {
+            clearAllPrivateUserCaches();
+          }
+          return meRes.user;
+        });
         writeCachedUser(meRes.user);
         if (meRes.blockedMessage) {
           setBlockedNotice(meRes.blockedMessage);
@@ -164,35 +200,38 @@ export default function App() {
   // Refresh bootstrap & session cookie silently in background (0ms splash)
   useEffect(() => {
     if (isAdminRoute) return;
-    void refreshInitialData();
+    void refreshInitialData(false);
   }, [isAdminRoute, refreshInitialData]);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     setCurrentUser(null);
     writeCachedUser(null);
+    clearAllPrivateUserCaches();
     showToast('success', 'সফলভাবে লগআউট হয়েছেন।');
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     }
-    void refreshInitialData();
-  };
+    void refreshInitialData(true);
+  }, [refreshInitialData, showToast]);
 
-  const toggleTheme = () => {
+  const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  };
+  }, []);
 
   // Completely Separate Main Admin Panel (/admin)
   if (isAdminRoute) {
     return (
       <MotionConfig reducedMotion="user">
         <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-        <MainAdminPanel
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onToast={showToast}
-        />
+        <Suspense fallback={<RouteFallbackSkeleton isAdmin />}>
+          <MainAdminPanel
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onToast={showToast}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -201,13 +240,8 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       <OfflineIndicator />
-      {currentUser ? (
-        <motion.div
-          key="workspace-view"
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={VIEW_TRANSITION}
-        >
+      <Suspense fallback={<RouteFallbackSkeleton />}>
+        {currentUser ? (
           <UnionWorkspace
             user={currentUser}
             theme={theme}
@@ -215,29 +249,23 @@ export default function App() {
             onLogout={handleLogout}
             onToast={showToast}
           />
-        </motion.div>
-      ) : (
-        <motion.div
-          key="auth-view"
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={VIEW_TRANSITION}
-        >
+        ) : (
           <AuthPortal
             globalSettings={bootstrap.globalSettings}
             unions={bootstrap.unions}
             blockedNotice={blockedNotice}
-            onRefreshBootstrap={refreshInitialData}
+            onRefreshBootstrap={() => refreshInitialData(true)}
             onAuthenticated={(u) => {
+              clearAllPrivateUserCaches();
               setBlockedNotice(null);
               setCurrentUser(u);
               writeCachedUser(u);
-              void refreshInitialData();
+              void refreshInitialData(true);
             }}
             onToast={showToast}
           />
-        </motion.div>
-      )}
+        )}
+      </Suspense>
     </MotionConfig>
   );
 }

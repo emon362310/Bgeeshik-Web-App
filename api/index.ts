@@ -27,6 +27,7 @@ export default async function handler(req: Request, res: Response): Promise<void
       pathOnly === '/api/auth/register-union' ||
       pathOnly === '/api/auth/register-user' ||
       pathOnly === '/api/auth/login' ||
+      pathOnly === '/api/auth/logout' ||
       pathOnly === '/api/auth/forgot-password' ||
       pathOnly === '/api/union/dashboard' ||
       pathOnly === '/api/main-admin/status' ||

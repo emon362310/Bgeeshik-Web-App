@@ -340,9 +340,30 @@ class BagishikStore {
   private lastHydratedAt = 0;
   private activePullPromise: Promise<void> | null = null;
   private activeOverviewPromise: Promise<Record<string, unknown>> | null = null;
+  private cachedOverviewPayload: Record<string, unknown> | null = null;
+  private lastOverviewAt = 0;
+  private lastAttTeachersAt = 0;
+  private lastAttRecordsAt = 0;
+  private lastUsersDirAt = 0;
+  private userSessionTimestamps = new Map<string, number>();
   private pendingSync: Promise<unknown> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
   private archiveTableAvailable: boolean | null = null;
+
+  public invalidateReadCaches(unionId?: string): void {
+    this.lastOverviewAt = 0;
+    this.cachedOverviewPayload = null;
+    this.lastBootstrapAt = 0;
+    this.lastUsersDirAt = 0;
+    this.lastAttTeachersAt = 0;
+    this.lastAttRecordsAt = 0;
+    this.userSessionTimestamps.clear();
+    if (unionId) {
+      this.unionHydrateTimestamps.delete(unionId);
+    } else {
+      this.unionHydrateTimestamps.clear();
+    }
+  }
 
   public isArchiveTableAvailable(): boolean | null {
     return this.archiveTableAvailable;
@@ -434,8 +455,8 @@ class BagishikStore {
   public async ensureBootstrapReady(force = false): Promise<void> {
     if (!this.supabase) return;
     if (!force) {
-      if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
-      if (this.lastBootstrapAt > 0 && Date.now() - this.lastBootstrapAt < 4_000) return;
+      if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 60_000) return;
+      if (this.lastBootstrapAt > 0 && Date.now() - this.lastBootstrapAt < 60_000) return;
     }
 
     if (this.activeBootstrapPromise) {
@@ -446,7 +467,13 @@ class BagishikStore {
     const runBootstrapQuery = async () => {
       const client = this.supabase!;
       const [settingsRes, unionsRes, adminsRes] = await Promise.all([
-        client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+        client
+          .from('app_settings')
+          .select(
+            'app_name, app_logo_url, admin_whatsapp, main_admin_passcode_hash, developer_name, developer_role, developer_photo_url, developer_facebook, developer_whatsapp, developer_telegram, developer_linkedin, developer_twitter, developer_portfolio'
+          )
+          .eq('id', 1)
+          .maybeSingle(),
         client
           .from('unions')
           .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
@@ -525,11 +552,71 @@ class BagishikStore {
   private unionHydrateTimestamps = new Map<string, number>();
   private activeUnionHydrates = new Map<string, Promise<void>>();
 
-  public async ensureUnionReady(unionId: string): Promise<void> {
+  // Fast single-user session validation (queries only 1 user row + 1 union status row instead of 22 full tables)
+  public async ensureUserSessionReady(userId: string, force = false): Promise<void> {
+    if (!this.supabase || !userId) return;
+    const prevAt = this.userSessionTimestamps.get(userId) || 0;
+    if (!force && prevAt > 0 && Date.now() - prevAt < 20_000) {
+      return;
+    }
+    try {
+      const client = this.supabase;
+      const userRes = await client
+        .from('users')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (userRes.error) {
+        return;
+      }
+
+      if (!userRes.data) {
+        this.state.users = this.state.users.filter((u) => u.id !== userId);
+        this.userSessionTimestamps.set(userId, Date.now());
+        return;
+      }
+
+      const mapped = mapSupabaseUserRow(userRes.data as Record<string, unknown>);
+      const uIdx = this.state.users.findIndex((u) => u.id === mapped.id);
+      if (uIdx >= 0) this.state.users[uIdx] = mapped;
+      else this.state.users.push(mapped);
+
+      const unionRes = await client
+        .from('unions')
+        .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+        .eq('id', mapped.unionId)
+        .maybeSingle();
+
+      if (!unionRes.error && unionRes.data) {
+        const u = unionRes.data as Record<string, unknown>;
+        const mappedUnion: UnionInfo = {
+          id: String(u.id),
+          serialNo: Number(u.serial_no || 1),
+          name: String(u.name || ''),
+          logoUrl: String(u.logo_url || this.state.globalSettings.appLogoUrl),
+          contactFacebook: String(u.contact_facebook || ''),
+          contactWhatsapp: String(u.contact_whatsapp || ''),
+          contactEmergency: String(u.contact_emergency || ''),
+          isClaimed: Boolean(u.is_claimed),
+          isBlocked: Boolean(u.is_blocked),
+        };
+        const unIdx = this.state.unions.findIndex((x) => x.id === mappedUnion.id);
+        if (unIdx >= 0) this.state.unions[unIdx] = mappedUnion;
+      }
+      this.userSessionTimestamps.set(userId, Date.now());
+    } catch {
+      // keep existing in-memory cache on transient error
+    }
+  }
+
+  public async ensureUnionReady(unionId: string, force = false): Promise<void> {
     if (!this.supabase) return;
-    if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 4_000) return;
-    const prevAt = this.unionHydrateTimestamps.get(unionId) || 0;
-    if (prevAt > 0 && Date.now() - prevAt < 4_000) return;
+    if (!force) {
+      if (this.lastHydratedAt > 0 && Date.now() - this.lastHydratedAt < 30_000) return;
+      const prevAt = this.unionHydrateTimestamps.get(unionId) || 0;
+      if (prevAt > 0 && Date.now() - prevAt < 30_000) return;
+    }
 
     const inflight = this.activeUnionHydrates.get(unionId);
     if (inflight) {
@@ -1448,13 +1535,17 @@ class BagishikStore {
   }
 
   // Pull fresh teachers, approvals, unions & schools (for Teacher Approvals page — skips all heavy tables)
-  public async pullAttendanceTeachersReady(): Promise<void> {
+  public async pullAttendanceTeachersReady(force = false): Promise<void> {
     if (!this.supabase) return;
+    if (!force && this.lastAttTeachersAt > 0 && Date.now() - this.lastAttTeachersAt < 20_000) return;
     await this.flushSync();
     const run = async () => {
       const client = this.supabase!;
       const [unionsRes, schoolsRes, teachersRes, approvalsRes] = await Promise.all([
-        client.from('unions').select('*').order('serial_no', { ascending: true }),
+        client
+          .from('unions')
+          .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+          .order('serial_no', { ascending: true }),
         client.from('union_schools').select('id, union_id, school_name, teacher_one, teacher_two, address, created_at'),
         client.from('attendance_teachers').select('*'),
         client.from('teacher_approvals').select('*').order('reviewed_at', { ascending: false }),
@@ -1489,6 +1580,7 @@ class BagishikStore {
       if (!teachersRes.error && Array.isArray(teachersRes.data)) {
         this.state.attendanceTeachers = this.mapSupabaseTeachers(teacherRows, approvalRows);
       }
+      this.lastAttTeachersAt = Date.now();
     };
     await Promise.race([
       run(),
@@ -1499,14 +1591,18 @@ class BagishikStore {
   }
 
   // Pull fresh teachers, schools, lightweight students & attendance records (preserving archived attendance even if deleted in Attendance App)
-  public async pullAttendanceFromSupabase(): Promise<void> {
+  public async pullAttendanceFromSupabase(force = false): Promise<void> {
     if (!this.supabase) return;
+    if (!force && this.lastAttRecordsAt > 0 && Date.now() - this.lastAttRecordsAt < 20_000) return;
     await this.flushSync();
     const run = async () => {
       const client = this.supabase!;
       const [unionsRes, schoolsRes, studentsRes, teachersRes, approvalsRes, sessionsRes, recordsRes, archiveRes] =
         await Promise.all([
-          client.from('unions').select('*').order('serial_no', { ascending: true }),
+          client
+            .from('unions')
+            .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+            .order('serial_no', { ascending: true }),
           client.from('union_schools').select('id, union_id, school_name, teacher_one, teacher_two, address, created_at'),
           client.from('school_students').select('id, union_id, school_id, name, class_name, guardian_phone, created_at'),
           client.from('attendance_teachers').select('*'),
@@ -1612,6 +1708,7 @@ class BagishikStore {
           photoUrl: existingPhotoByStudent.get(st.id) || '',
         }));
       }
+      this.lastAttRecordsAt = Date.now();
       this.saveLocalOnly();
     };
     await Promise.race([
@@ -1623,15 +1720,20 @@ class BagishikStore {
   }
 
   // Pull ONLY unions + users for Main Admin Users Directory
-  public async ensureUsersDirectoryReady(): Promise<void> {
+  public async ensureUsersDirectoryReady(force = false): Promise<void> {
     if (!this.supabase) return;
+    if (!force && this.lastUsersDirAt > 0 && Date.now() - this.lastUsersDirAt < 20_000) return;
     await this.flushSync();
     const run = async () => {
       const client = this.supabase!;
       const [unionsRes, usersRes] = await Promise.all([
-        client.from('unions').select('*').order('serial_no', { ascending: true }),
+        client
+          .from('unions')
+          .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+          .order('serial_no', { ascending: true }),
         client.from('users').select('*'),
       ]);
+      this.lastUsersDirAt = Date.now();
       if (!unionsRes.error && Array.isArray(unionsRes.data) && unionsRes.data.length === 13) {
         const defaultLogo = this.state.globalSettings.appLogoUrl;
         this.state.unions = unionsRes.data.map((u: Record<string, unknown>) => ({
@@ -2980,10 +3082,12 @@ class BagishikStore {
 
   public saveLocalOnly(): void {
     this.saveState();
+    this.invalidateReadCaches();
   }
 
   public persist(): void {
     this.saveState();
+    this.invalidateReadCaches();
     if (this.supabase) {
       this.pendingSync = this.syncToSupabase();
     }
@@ -2991,6 +3095,7 @@ class BagishikStore {
 
   public async persistAndSync(): Promise<{ ok: boolean; message: string }> {
     this.saveState();
+    this.invalidateReadCaches();
     if (!this.supabase) {
       return { ok: true, message: 'Saved locally' };
     }
@@ -3183,7 +3288,15 @@ class BagishikStore {
     });
   }
 
-  public async getFastMainAdminOverview(): Promise<Record<string, unknown>> {
+  public async getFastMainAdminOverview(force = false): Promise<Record<string, unknown>> {
+    if (
+      !force &&
+      this.cachedOverviewPayload &&
+      this.lastOverviewAt > 0 &&
+      Date.now() - this.lastOverviewAt < 30_000
+    ) {
+      return this.cachedOverviewPayload;
+    }
     if (!this.supabase) {
       const s = this.state;
       const rankings = this.computeUnionRankings();
@@ -3251,11 +3364,20 @@ class BagishikStore {
         attTeachersRes,
         attRecordsCountRes,
       ] = await Promise.all([
-        client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
-        client.from('unions').select('*').order('serial_no', { ascending: true }),
-        client.from('slider_images').select('*').order('sort_order', { ascending: true }),
-        client.from('committee_directors').select('*').order('sort_order', { ascending: true }),
-        client.from('password_reset_requests').select('*'),
+        client
+          .from('app_settings')
+          .select(
+            'app_name, app_logo_url, admin_whatsapp, main_admin_passcode_hash, developer_name, developer_role, developer_photo_url, developer_facebook, developer_whatsapp, developer_telegram, developer_linkedin, developer_twitter, developer_portfolio'
+          )
+          .eq('id', 1)
+          .maybeSingle(),
+        client
+          .from('unions')
+          .select('id, serial_no, name, logo_url, contact_facebook, contact_whatsapp, contact_emergency, is_claimed, is_blocked')
+          .order('serial_no', { ascending: true }),
+        client.from('slider_images').select('id, image_url, caption, created_at, sort_order').order('sort_order', { ascending: true }),
+        client.from('committee_directors').select('id, name, role, photo_url, whatsapp, sort_order').order('sort_order', { ascending: true }),
+        client.from('password_reset_requests').select('id, user_id, union_id, union_name, user_name, phone, unique_code, status, created_at, resolved_at'),
         this.usersApprovalColAvailable === false
           ? client.from('users').select('id, union_id, role, encrypted_credential')
           : client.from('users').select('id, union_id, role, encrypted_credential, approval_status'),
@@ -3494,7 +3616,7 @@ class BagishikStore {
         tableCounts: quickTableCounts,
       };
 
-      return {
+      const payload: Record<string, unknown> = {
         globalSettings: this.state.globalSettings,
         sliderImages: this.state.sliderImages,
         committeeDirectors: this.state.committeeDirectors,
@@ -3522,6 +3644,9 @@ class BagishikStore {
           totalAttendanceRecords: attRecordsCount,
         },
       };
+      this.cachedOverviewPayload = payload;
+      this.lastOverviewAt = Date.now();
+      return payload;
     };
 
     const p = Promise.race([

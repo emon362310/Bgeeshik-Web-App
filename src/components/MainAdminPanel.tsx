@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -37,6 +37,14 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, formatBdt, formatWhatsAppHref, readFileAsResizedDataUrl } from '../lib/api.ts';
+import {
+  CACHE_KEYS,
+  CACHE_TTL,
+  clearAllAdminCaches,
+  dedupeFetch,
+  readCache,
+  writeCache,
+} from '../lib/cache.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import {
   DEFAULT_LOGO_URL,
@@ -50,9 +58,18 @@ import {
   type UnionRankingEntry,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
-import { AdminUnionInspector } from './AdminUnionInspector.tsx';
-import { AdminUsersDirectory } from './AdminUsersDirectory.tsx';
-import { AdminAttendancePanel } from './AdminAttendancePanel.tsx';
+import { AdminTableSkeleton } from './SkeletonLoaders.tsx';
+
+// Lazy-load heavy admin sub-panels so /admin dashboard opens instantaneously
+const AdminUnionInspector = lazy(() =>
+  import('./AdminUnionInspector.tsx').then((m) => ({ default: m.AdminUnionInspector }))
+);
+const AdminUsersDirectory = lazy(() =>
+  import('./AdminUsersDirectory.tsx').then((m) => ({ default: m.AdminUsersDirectory }))
+);
+const AdminAttendancePanel = lazy(() =>
+  import('./AdminAttendancePanel.tsx').then((m) => ({ default: m.AdminAttendancePanel }))
+);
 
 type AdminSection =
   | 'overview'
@@ -106,10 +123,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-const ADMIN_STATUS_CACHE_KEY = 'bagishik_admin_status_v1';
-const ADMIN_OVERVIEW_CACHE_KEY = 'bagishik_admin_overview_v1';
-const ADMIN_UNION_CACHE_PREFIX = 'bagishik_admin_union_v1_';
-
 interface CachedAdminStatus {
   claimed: boolean;
   authenticated: boolean;
@@ -117,93 +130,51 @@ interface CachedAdminStatus {
 }
 
 function readCachedAdminStatus(): CachedAdminStatus | null {
-  try {
-    const raw = localStorage.getItem(ADMIN_STATUS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedAdminStatus;
-    if (typeof parsed?.claimed === 'boolean' && typeof parsed?.authenticated === 'boolean') {
-      return parsed;
-    }
-  } catch {
-    // ignore corrupt cache
+  const c = readCache<CachedAdminStatus>(CACHE_KEYS.adminStatus);
+  if (c?.data && typeof c.data.claimed === 'boolean' && typeof c.data.authenticated === 'boolean') {
+    return c.data;
   }
   return null;
 }
 
 function writeCachedAdminStatus(next: CachedAdminStatus) {
-  try {
-    localStorage.setItem(ADMIN_STATUS_CACHE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore quota errors
-  }
+  writeCache(CACHE_KEYS.adminStatus, next, CACHE_TTL.adminStatus);
 }
 
 function readCachedOverview(): OverviewPayload | null {
-  try {
-    const raw = localStorage.getItem(ADMIN_OVERVIEW_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as OverviewPayload;
-    if (parsed?.globalSettings && Array.isArray(parsed?.unions) && parsed?.totals) {
-      return parsed;
-    }
-  } catch {
-    // ignore corrupt cache
+  const c = readCache<OverviewPayload>(CACHE_KEYS.adminOverview);
+  if (c?.data?.globalSettings && Array.isArray(c.data.unions) && c.data.totals) {
+    return c.data;
   }
   return null;
 }
 
 function writeCachedOverview(payload: OverviewPayload | null) {
-  try {
-    if (!payload) {
-      localStorage.removeItem(ADMIN_OVERVIEW_CACHE_KEY);
-      return;
-    }
-    localStorage.setItem(ADMIN_OVERVIEW_CACHE_KEY, JSON.stringify(payload));
-  } catch {
-    if (!payload) return;
-    try {
-      const compact: OverviewPayload = {
-        ...payload,
-        sliderImages: payload.sliderImages.map((s) => ({
-          ...s,
-          imageUrl: s.imageUrl.startsWith('data:') ? '' : s.imageUrl,
-        })),
-      };
-      localStorage.setItem(ADMIN_OVERVIEW_CACHE_KEY, JSON.stringify(compact));
-    } catch {
-      // ignore if still over quota
-    }
+  if (!payload) {
+    clearAllAdminCaches();
+    return;
   }
+  writeCache(CACHE_KEYS.adminOverview, payload, CACHE_TTL.adminOverview, (p) => ({
+    ...p,
+    sliderImages: p.sliderImages.map((s) => ({
+      ...s,
+      imageUrl: s.imageUrl.startsWith('data:') ? '' : s.imageUrl,
+    })),
+  }));
 }
 
 function readCachedUnionDetail(id: string): UnionDashboardPayload | null {
-  try {
-    const raw = localStorage.getItem(`${ADMIN_UNION_CACHE_PREFIX}${id}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as UnionDashboardPayload;
-    if (parsed?.union?.id) return parsed;
-  } catch {
-    // ignore
-  }
+  const c = readCache<UnionDashboardPayload>(CACHE_KEYS.adminUnion(id));
+  if (c?.data?.union?.id) return c.data;
   return null;
 }
 
 function writeCachedUnionDetail(id: string, payload: UnionDashboardPayload) {
-  const key = `${ADMIN_UNION_CACHE_PREFIX}${id}`;
-  try {
-    localStorage.setItem(key, JSON.stringify(payload));
-  } catch {
-    try {
-      const compact: UnionDashboardPayload = {
-        ...payload,
-        gallery: [],
-        events: payload.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
-      };
-      localStorage.setItem(key, JSON.stringify(compact));
-    } catch {
-      // ignore
-    }
-  }
+  writeCache(CACHE_KEYS.adminUnion(id), payload, CACHE_TTL.adminUnion, (p) => ({
+    ...p,
+    gallery: [],
+    events: p.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
+  }));
 }
 
 interface MainAdminPanelProps {
@@ -430,9 +401,12 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
     }
   };
 
-  const loadOverview = async () => {
+  const loadOverview = useCallback(async (force = false) => {
     try {
-      const res = await apiFetch<OverviewPayload>('/api/main-admin/overview');
+      const res = await dedupeFetch(
+        force ? `${CACHE_KEYS.adminOverview}:force` : CACHE_KEYS.adminOverview,
+        () => apiFetch<OverviewPayload>(force ? '/api/main-admin/overview?refresh=1' : '/api/main-admin/overview')
+      );
       setOverview(res);
       writeCachedOverview(res);
       setAppName(res.globalSettings.appName);
@@ -444,15 +418,20 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
         onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড হয়নি।');
       }
     }
-  };
+  }, [overview, onToast]);
 
-  const loadUnionDetail = async (id: string) => {
+  const loadUnionDetail = useCallback(async (id: string, force = false) => {
     const cached = readCachedUnionDetail(id);
     if (cached) {
       setUnionDetail(cached);
     }
     try {
-      const res = await apiFetch<UnionDashboardPayload>(`/api/main-admin/unions/${id}`);
+      const url = force
+        ? `/api/main-admin/unions/${id}?refresh=1`
+        : `/api/main-admin/unions/${id}`;
+      const res = await dedupeFetch(CACHE_KEYS.adminUnion(id), () =>
+        apiFetch<UnionDashboardPayload>(url)
+      );
       setUnionDetail(res);
       writeCachedUnionDetail(id, res);
     } catch {
@@ -460,16 +439,24 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
         setUnionDetail(null);
       }
     }
-  };
+  }, []);
 
-  const loadSupabaseSql = async () => {
+  const loadSupabaseSql = useCallback(async () => {
+    const cached = readCache<{ sql: string }>(CACHE_KEYS.adminSql);
+    if (cached?.data?.sql) {
+      setSupabaseSql(cached.data.sql);
+      if (cached.isFresh) return;
+    }
     try {
-      const res = await apiFetch<{ sql: string }>('/api/main-admin/supabase-sql');
+      const res = await dedupeFetch(CACHE_KEYS.adminSql, () =>
+        apiFetch<{ sql: string }>('/api/main-admin/supabase-sql')
+      );
       setSupabaseSql(res.sql);
+      writeCache(CACHE_KEYS.adminSql, res, CACHE_TTL.adminSql);
     } catch {
       // ignore
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadStatus();
@@ -1911,86 +1898,98 @@ export const MainAdminPanel: React.FC<MainAdminPanelProps> = ({
                   3. 13 UNIONS INSPECTOR, PER-UNION GRAPHS & FULL EDIT
                  ============================================================ */}
               {section === 'unions' && (
-                <AdminUnionInspector
-                  unions={filteredUnions}
-                  rankings={overview.rankings}
-                  selectedUnionId={selectedUnionId}
-                  onSelectUnion={setSelectedUnionId}
-                  unionDetail={unionDetail}
-                  onRefreshUnion={loadUnionDetail}
-                  onRefreshOverview={loadOverview}
-                  onToggleUnionBlock={handleToggleUnionBlock}
-                  onToggleUserBlock={handleToggleUserBlock}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={6} />}>
+                  <AdminUnionInspector
+                    unions={filteredUnions}
+                    rankings={overview.rankings}
+                    selectedUnionId={selectedUnionId}
+                    onSelectUnion={setSelectedUnionId}
+                    unionDetail={unionDetail}
+                    onRefreshUnion={loadUnionDetail}
+                    onRefreshOverview={loadOverview}
+                    onToggleUnionBlock={handleToggleUnionBlock}
+                    onToggleUserBlock={handleToggleUserBlock}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================
                   3B. ALL UNION ADMINS & USERS DIRECTORY (NAME, IMAGE, PHONE, PASSWORD)
                  ============================================================ */}
               {section === 'users' && (
-                <AdminUsersDirectory
-                  mode="directory"
-                  unions={overview.unions}
-                  searchQuery={searchQuery}
-                  onRefreshOverview={loadOverview}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={6} />}>
+                  <AdminUsersDirectory
+                    mode="directory"
+                    unions={overview.unions}
+                    searchQuery={searchQuery}
+                    onRefreshOverview={loadOverview}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================
                   3B2. REGISTERED USERS APPROVAL QUEUE
                  ============================================================ */}
               {section === 'userApprovals' && (
-                <AdminUsersDirectory
-                  mode="approvals"
-                  unions={overview.unions}
-                  searchQuery={searchQuery}
-                  onRefreshOverview={loadOverview}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={6} />}>
+                  <AdminUsersDirectory
+                    mode="approvals"
+                    unions={overview.unions}
+                    searchQuery={searchQuery}
+                    onRefreshOverview={loadOverview}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================
                   3C. ATTENDANCE TEACHERS APPROVAL
                  ============================================================ */}
               {section === 'teacherApprovals' && (
-                <AdminAttendancePanel
-                  mode="teachers"
-                  appName={overview.globalSettings.appName}
-                  unions={overview.unions}
-                  searchQuery={searchQuery}
-                  onRefreshOverview={loadOverview}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={6} />}>
+                  <AdminAttendancePanel
+                    mode="teachers"
+                    appName={overview.globalSettings.appName}
+                    unions={overview.unions}
+                    searchQuery={searchQuery}
+                    onRefreshOverview={loadOverview}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================
                   3C2. APPROVED TEACHERS DIRECTORY ("শিক্ষক")
                  ============================================================ */}
               {section === 'teachers' && (
-                <AdminAttendancePanel
-                  mode="directory"
-                  appName={overview.globalSettings.appName}
-                  unions={overview.unions}
-                  searchQuery={searchQuery}
-                  onRefreshOverview={loadOverview}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={6} />}>
+                  <AdminAttendancePanel
+                    mode="directory"
+                    appName={overview.globalSettings.appName}
+                    unions={overview.unions}
+                    searchQuery={searchQuery}
+                    onRefreshOverview={loadOverview}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================
                   3D. MONTHLY ATTENDANCE REGISTER & DESIGNED SHEET EXPORT
                  ============================================================ */}
               {section === 'attendance' && (
-                <AdminAttendancePanel
-                  mode="attendance"
-                  appName={overview.globalSettings.appName}
-                  unions={overview.unions}
-                  searchQuery={searchQuery}
-                  onRefreshOverview={loadOverview}
-                  onToast={onToast}
-                />
+                <Suspense fallback={<AdminTableSkeleton rows={8} />}>
+                  <AdminAttendancePanel
+                    mode="attendance"
+                    appName={overview.globalSettings.appName}
+                    unions={overview.unions}
+                    searchQuery={searchQuery}
+                    onRefreshOverview={loadOverview}
+                    onToast={onToast}
+                  />
+                </Suspense>
               )}
 
               {/* ============================================================

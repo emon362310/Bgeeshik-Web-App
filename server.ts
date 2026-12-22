@@ -142,11 +142,11 @@ async function resolveAuthedUser(req: AuthedRequest, res: Response): Promise<Sto
     res.status(401).json({ error: 'অনুগ্রহ করে পুনরায় লগইন করুন।' });
     return null;
   }
-  await store.ensureReady();
+  await store.ensureUserSessionReady(payload.sub);
   let state = store.getState();
   let user = state.users.find((u) => u.id === payload.sub);
   if (!user) {
-    await store.refreshFromSupabase(true);
+    await store.ensureUserSessionReady(payload.sub, true);
     state = store.getState();
     user = state.users.find((u) => u.id === payload.sub);
   }
@@ -221,14 +221,18 @@ export function createApiApp(): Express {
   app.set('trust proxy', 1);
   app.use(cookieParser());
   app.use(express.json({ limit: '10mb' }));
-  app.use('/api', verifyCsrf);
+  app.use('/api', verifyCsrf, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    next();
+  });
 
   // --------------------------------------------------------------------------
   // PUBLIC BOOTSTRAP & AUTH ROUTES
   // --------------------------------------------------------------------------
 
-  app.get('/api/bootstrap', async (_req, res) => {
-    await store.ensureBootstrapReady(true);
+  app.get('/api/bootstrap', async (req, res) => {
+    const force = req.query.refresh === '1';
+    await store.ensureBootstrapReady(force);
     res.json(store.getPublicBootstrap());
   });
 
@@ -239,11 +243,11 @@ export function createApiApp(): Express {
       res.json({ user: null });
       return;
     }
-    await store.ensureReady();
+    await store.ensureUserSessionReady(payload.sub);
     let state = store.getState();
     let user = state.users.find((u) => u.id === payload.sub);
     if (!user) {
-      await store.refreshFromSupabase(true);
+      await store.ensureUserSessionReady(payload.sub, true);
       state = store.getState();
       user = state.users.find((u) => u.id === payload.sub);
     }
@@ -1549,13 +1553,15 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
-  app.get('/api/main-admin/overview', requireMainAdminAuth, async (_req, res) => {
-    const overview = await store.getFastMainAdminOverview();
+  app.get('/api/main-admin/overview', requireMainAdminAuth, async (req, res) => {
+    const force = req.query.refresh === '1';
+    const overview = await store.getFastMainAdminOverview(force);
     res.json(overview);
   });
 
   app.get('/api/main-admin/unions/:id', requireMainAdminAuth, async (req, res) => {
-    await store.ensureUnionReady(req.params.id);
+    const force = req.query.refresh === '1';
+    await store.ensureUnionReady(req.params.id, force);
     const dashboard = store.getUnionDashboard(req.params.id);
     if (!dashboard) {
       res.status(404).json({ error: 'ইউনিয়ন পাওয়া যায়নি।' });
@@ -3128,7 +3134,8 @@ export function createApiApp(): Express {
   });
 
   app.get('/api/main-admin/attendance/records', requireMainAdminAuth, async (req, res) => {
-    await store.pullAttendanceFromSupabase();
+    const force = req.query.refresh === '1';
+    await store.pullAttendanceFromSupabase(force);
     const state = store.getState();
     const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
     const unionId = typeof req.query.unionId === 'string' ? req.query.unionId.trim() : '';
@@ -3306,8 +3313,21 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('sw.js') || filePath.endsWith('index.html') || filePath.endsWith('.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

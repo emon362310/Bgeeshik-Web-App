@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -33,7 +33,9 @@ import {
   SOCIAL_BUTTON_ICONS,
   type UnionInfo,
 } from '../types/bagishik.ts';
-import { BirthdayCardStudio } from './BirthdayCardStudio.tsx';
+const BirthdayCardStudio = lazy(() =>
+  import('./BirthdayCardStudio.tsx').then((m) => ({ default: m.BirthdayCardStudio }))
+);
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
 import { PWAInstallDrawerCard } from './PWAInstallBanner.tsx';
 
@@ -766,13 +768,21 @@ export const DrawerSubpageModal: React.FC<DrawerSubpageModalProps> = ({
 
           {/* 3. BIRTHDAY CARD STUDIO */}
           {activePage === 'birthday' && (
-            <BirthdayCardStudio
-              union={union}
-              cards={birthdayCards}
-              canEdit={canEdit}
-              onRefresh={onRefresh}
-              onToast={onToast}
-            />
+            <Suspense
+              fallback={
+                <div className="p-8 flex justify-center">
+                  <div className="w-7 h-7 rounded-full border-4 border-[#0E9AA3] border-t-transparent animate-spin" />
+                </div>
+              }
+            >
+              <BirthdayCardStudio
+                union={union}
+                cards={birthdayCards}
+                canEdit={canEdit}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            </Suspense>
           )}
 
           {/* 4. ABOUT APP (READ-ONLY GLOBAL COMMITTEE & DEVELOPER) */}

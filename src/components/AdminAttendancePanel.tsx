@@ -31,16 +31,24 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
-import {
-  buildDailyFullAttendancePdfPages,
-  buildDailySummaryAttendancePdfPages,
-  downloadDataUrlPagesAsPdf,
-  formatBengaliFullDate,
-  toBengaliNum,
-  type DailyAttendancePdfInput,
-  type DailyPdfVariant,
-} from '../lib/attendancePdf.ts';
+import { dedupeFetch } from '../lib/cache.ts';
+import type { DailyAttendancePdfInput, DailyPdfVariant } from '../lib/attendancePdf.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
+import { AdminTableSkeleton } from './SkeletonLoaders.tsx';
+
+const BN_DIGIT_ARR = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+function toBengaliNum(val: number | string): string {
+  return String(val).replace(/\d/g, (d) => BN_DIGIT_ARR[Number(d)] ?? d);
+}
+function formatBengaliFullDate(dateKey: string): { full: string } {
+  const parts = dateKey.split('-');
+  const year = Number(parts[0]) || new Date().getFullYear();
+  const monthIdx = Math.max(0, Math.min(11, (Number(parts[1]) || 1) - 1));
+  const day = Number(parts[2]) || 1;
+  return {
+    full: `${toBengaliNum(String(day).padStart(2, '0'))} ${BENGALI_MONTHS[monthIdx]} ${toBengaliNum(year)}`,
+  };
+}
 import type {
   AdminAttendanceTeacherEntry,
   AttendanceStatus,
@@ -311,6 +319,14 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const [dailyPreviewVariant, setDailyPreviewVariant] = useState<DailyPdfVariant | null>(null);
   const [dailyPreviewPages, setDailyPreviewPages] = useState<string[]>([]);
   const [dailyPreviewLoading, setDailyPreviewLoading] = useState<boolean>(false);
+  const [matrixPage, setMatrixPage] = useState<number>(1);
+  const [logsPage, setLogsPage] = useState<number>(1);
+  const ATT_PAGE_SIZE = 30;
+
+  useEffect(() => {
+    setMatrixPage(1);
+    setLogsPage(1);
+  }, [monthKey, attUnionFilter, attSchoolFilter, attSearch]);
 
   // ============================================================================
   // DATA LOADERS
@@ -336,7 +352,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     }
   };
 
-  const loadAttendance = async () => {
+  const loadAttendance = async (force = false) => {
     const cacheKey = `${monthKey}_${attUnionFilter}_${attSchoolFilter}`;
     const cached = readCachedAttRecords(cacheKey);
     if (cached) {
@@ -353,14 +369,17 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       if (monthKey) params.set('month', monthKey);
       if (attUnionFilter) params.set('unionId', attUnionFilter);
       if (attSchoolFilter) params.set('schoolId', attSchoolFilter);
+      if (force) params.set('refresh', '1');
 
-      const res = await apiFetch<{
-        schools: UnionSchool[];
-        students: SchoolStudent[];
-        records: StudentAttendanceRecord[];
-        teachers: AttendanceTeacher[];
-        archiveTableReady?: boolean;
-      }>(`/api/main-admin/attendance/records?${params.toString()}`);
+      const res = await dedupeFetch(`att:${cacheKey}:${force ? '1' : '0'}`, () =>
+        apiFetch<{
+          schools: UnionSchool[];
+          students: SchoolStudent[];
+          records: StudentAttendanceRecord[];
+          teachers: AttendanceTeacher[];
+          archiveTableReady?: boolean;
+        }>(`/api/main-admin/attendance/records?${params.toString()}`)
+      );
 
       setAttSchools(res.schools);
       setAttStudents(res.students);
@@ -776,10 +795,11 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   }, [dailyDate, monthKey]);
 
   const buildDailyPages = async (variant: DailyPdfVariant): Promise<string[]> => {
+    const pdfMod = await import('../lib/attendancePdf.ts');
     if (variant === 'full') {
-      return buildDailyFullAttendancePdfPages(dailyPdfPayload);
+      return pdfMod.buildDailyFullAttendancePdfPages(dailyPdfPayload);
     }
-    return buildDailySummaryAttendancePdfPages(dailyPdfPayload);
+    return pdfMod.buildDailySummaryAttendancePdfPages(dailyPdfPayload);
   };
 
   const handleDownloadDailyPdf = async (variant: DailyPdfVariant) => {
@@ -789,12 +809,15 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     }
     setExportingDailyPdf(variant);
     try {
-      const pages = await buildDailyPages(variant);
+      const [pages, pdfMod] = await Promise.all([
+        buildDailyPages(variant),
+        import('../lib/attendancePdf.ts'),
+      ]);
       const filename =
         variant === 'full'
           ? `bagishik-daily-attendance-full-${dailyDate}.pdf`
           : `bagishik-daily-attendance-summary-${dailyDate}.pdf`;
-      downloadDataUrlPagesAsPdf(pages, filename);
+      pdfMod.downloadDataUrlPagesAsPdf(pages, filename);
       onToast(
         'success',
         variant === 'full'
@@ -2352,7 +2375,7 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void loadAttendance()}
+              onClick={() => void loadAttendance(true)}
               className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${attLoading ? 'animate-spin' : ''}`} />
@@ -2636,9 +2659,8 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
           animate="animate"
           exit="exit"
           transition={VIEW_TRANSITION}
-          className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/70 dark:border-slate-800 p-10 flex justify-center"
         >
-          <div className="w-7 h-7 rounded-full border-4 border-[#6D4AFF] border-t-transparent animate-spin" />
+          <AdminTableSkeleton rows={6} />
         </motion.div>
       ) : attViewMode === 'matrix' ? (
         studentRows.length === 0 ? (
@@ -2717,7 +2739,9 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {studentRows.map((row) => (
+                  {studentRows
+                    .slice((Math.min(matrixPage, Math.max(1, Math.ceil(studentRows.length / ATT_PAGE_SIZE))) - 1) * ATT_PAGE_SIZE, Math.min(matrixPage, Math.max(1, Math.ceil(studentRows.length / ATT_PAGE_SIZE))) * ATT_PAGE_SIZE)
+                    .map((row) => (
                     <tr
                       key={row.student.id}
                       className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
@@ -2780,6 +2804,37 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                 </tbody>
               </table>
             </div>
+            {studentRows.length > ATT_PAGE_SIZE && (
+              <div className="px-4 py-3 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
+                <span className="text-slate-500 tabular-nums">
+                  মোট {toBengaliNum(studentRows.length)} জন · পৃষ্ঠা{' '}
+                  {toBengaliNum(Math.min(matrixPage, Math.ceil(studentRows.length / ATT_PAGE_SIZE)))} /{' '}
+                  {toBengaliNum(Math.ceil(studentRows.length / ATT_PAGE_SIZE))}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={matrixPage <= 1}
+                    onClick={() => setMatrixPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    আগেরটি
+                  </button>
+                  <button
+                    type="button"
+                    disabled={matrixPage >= Math.ceil(studentRows.length / ATT_PAGE_SIZE)}
+                    onClick={() =>
+                      setMatrixPage((p) =>
+                        Math.min(Math.ceil(studentRows.length / ATT_PAGE_SIZE), p + 1)
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    পরেরটি
+                  </button>
+                </div>
+              </div>
+            )}
           </motion.div>
         )
       ) : filteredLogRecords.length === 0 ? (
@@ -2819,7 +2874,9 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {filteredLogRecords.map((rec) => {
+                {filteredLogRecords
+                  .slice((Math.min(logsPage, Math.max(1, Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE))) - 1) * ATT_PAGE_SIZE, Math.min(logsPage, Math.max(1, Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE))) * ATT_PAGE_SIZE)
+                  .map((rec) => {
                   const st = studentMap.get(rec.studentId);
                   const sc = schoolMap.get(rec.schoolId);
                   const meta = STATUS_META[rec.status];
@@ -2863,6 +2920,37 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
               </tbody>
             </table>
           </div>
+          {filteredLogRecords.length > ATT_PAGE_SIZE && (
+            <div className="px-4 py-3 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
+              <span className="text-slate-500 tabular-nums">
+                মোট {toBengaliNum(filteredLogRecords.length)} টি · পৃষ্ঠা{' '}
+                {toBengaliNum(Math.min(logsPage, Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE)))} /{' '}
+                {toBengaliNum(Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE))}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={logsPage <= 1}
+                  onClick={() => setLogsPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+                >
+                  আগেরটি
+                </button>
+                <button
+                  type="button"
+                  disabled={logsPage >= Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE)}
+                  onClick={() =>
+                    setLogsPage((p) =>
+                      Math.min(Math.ceil(filteredLogRecords.length / ATT_PAGE_SIZE), p + 1)
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+                >
+                  পরেরটি
+                </button>
+              </div>
+            </div>
+          )}
         </motion.div>
       )}
       </AnimatePresence>

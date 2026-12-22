@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { CACHE_KEYS, CACHE_TTL, dedupeFetch, readCache, writeCache } from '../lib/cache.ts';
 import type {
   AdminUserDirectoryEntry,
   UnionInfo,
@@ -28,6 +29,7 @@ import type {
   UserRole,
 } from '../types/bagishik.ts';
 import { SafeImage } from './CommonUI.tsx';
+import { AdminTableSkeleton } from './SkeletonLoaders.tsx';
 
 interface AdminUsersDirectoryProps {
   mode?: 'directory' | 'approvals';
@@ -43,32 +45,15 @@ const ROLE_LABELS: Record<UserRole, string> = {
   user: 'সাধারণ ইউজার',
 };
 
-const ADMIN_USERS_CACHE_KEY = 'bagishik_admin_users_v1';
-
 function readCachedAdminUsers(): AdminUserDirectoryEntry[] {
-  try {
-    const raw = localStorage.getItem(ADMIN_USERS_CACHE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as AdminUserDirectoryEntry[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const c = readCache<AdminUserDirectoryEntry[]>(CACHE_KEYS.adminUsers);
+  return Array.isArray(c?.data) ? c.data : [];
 }
 
 function writeCachedAdminUsers(list: AdminUserDirectoryEntry[]) {
-  try {
-    localStorage.setItem(ADMIN_USERS_CACHE_KEY, JSON.stringify(list));
-  } catch {
-    try {
-      localStorage.setItem(
-        ADMIN_USERS_CACHE_KEY,
-        JSON.stringify(list.map((u) => ({ ...u, photoUrl: '' })))
-      );
-    } catch {
-      // ignore quota
-    }
-  }
+  writeCache(CACHE_KEYS.adminUsers, list, CACHE_TTL.adminUsers, (arr) =>
+    arr.map((u) => ({ ...u, photoUrl: '' }))
+  );
 }
 
 export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
@@ -89,10 +74,17 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
     mode === 'approvals' ? 'pending' : 'all'
   );
   const [localSearch, setLocalSearch] = useState('');
+  const [userPage, setUserPage] = useState(1);
+  const USER_PAGE_SIZE = 24;
 
   useEffect(() => {
     setStatusFilter(mode === 'approvals' ? 'pending' : 'all');
+    setUserPage(1);
   }, [mode]);
+
+  useEffect(() => {
+    setUserPage(1);
+  }, [unionFilter, roleFilter, statusFilter, localSearch, searchQuery]);
 
   // Revealed password state map
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -124,7 +116,9 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
 
   const loadUsers = async () => {
     try {
-      const res = await apiFetch<{ users: AdminUserDirectoryEntry[] }>('/api/main-admin/users');
+      const res = await dedupeFetch(CACHE_KEYS.adminUsers, () =>
+        apiFetch<{ users: AdminUserDirectoryEntry[] }>('/api/main-admin/users')
+      );
       setUsers(res.users);
       writeCachedAdminUsers(res.users);
     } catch (err: unknown) {
@@ -518,16 +512,16 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
 
       {/* Users Cards Grid */}
       {loading ? (
-        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
-          ইউজার তথ্য লোড হচ্ছে...
-        </div>
+        <AdminTableSkeleton rows={6} />
       ) : filteredUsers.length === 0 ? (
         <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
           কোনো নিবন্ধিত ইউজার বা এডমিন পাওয়া যায়নি।
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {filteredUsers.map((u) => {
+          {filteredUsers
+            .slice((Math.min(userPage, Math.max(1, Math.ceil(filteredUsers.length / USER_PAGE_SIZE))) - 1) * USER_PAGE_SIZE, Math.min(userPage, Math.max(1, Math.ceil(filteredUsers.length / USER_PAGE_SIZE))) * USER_PAGE_SIZE)
+            .map((u) => {
             const isRevealed = Boolean(revealedIds[u.id]);
             const isEditing = editingId === u.id;
 
@@ -912,6 +906,38 @@ export const AdminUsersDirectory: React.FC<AdminUsersDirectoryProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!loading && filteredUsers.length > USER_PAGE_SIZE && (
+        <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200/80 dark:border-slate-800 px-4 py-3 flex items-center justify-between gap-3 text-xs">
+          <span className="text-slate-500 tabular-nums">
+            মোট {filteredUsers.length} জন · পৃষ্ঠা{' '}
+            {Math.min(userPage, Math.ceil(filteredUsers.length / USER_PAGE_SIZE))} /{' '}
+            {Math.ceil(filteredUsers.length / USER_PAGE_SIZE)}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={userPage <= 1}
+              onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+            >
+              আগেরটি
+            </button>
+            <button
+              type="button"
+              disabled={userPage >= Math.ceil(filteredUsers.length / USER_PAGE_SIZE)}
+              onClick={() =>
+                setUserPage((p) =>
+                  Math.min(Math.ceil(filteredUsers.length / USER_PAGE_SIZE), p + 1)
+                )
+              }
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+            >
+              পরেরটি
+            </button>
+          </div>
         </div>
       )}
 

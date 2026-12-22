@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDownLeft,
@@ -28,7 +28,15 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { ApiError, apiFetch, formatBdt, readFileAsResizedDataUrl } from '../lib/api.ts';
+import { ApiError, apiFetch, formatBdt, readFileAsResizedDataUrl, toBengaliDigits } from '../lib/api.ts';
+import {
+  CACHE_KEYS,
+  CACHE_TTL,
+  clearAllPrivateUserCaches,
+  dedupeFetch,
+  readCache,
+  writeCache,
+} from '../lib/cache.ts';
 import { NAV_SPRING } from '../lib/motionPresets.ts';
 import {
   type AppUser,
@@ -43,14 +51,26 @@ import {
   type UnionTransaction,
 } from '../types/bagishik.ts';
 import { LogoBadge, SafeImage } from './CommonUI.tsx';
-import { type DrawerPageType, DrawerSubpageModal, SideDrawer } from './DrawerViews.tsx';
-import { FinanceInvoiceModal, toBengaliDigits } from './FinanceInvoiceModal.tsx';
-import { HomeFeatureModal, type HomeFeatureModalType } from './HomeFeatureModals.tsx';
+import { UnionDashboardSkeleton } from './SkeletonLoaders.tsx';
+import type { DrawerPageType } from './DrawerViews.tsx';
+import type { HomeFeatureModalType } from './HomeFeatureModals.tsx';
 import { PWAInstallActionButton } from './PWAInstallBanner.tsx';
 
-type BottomTab = 'home' | 'members' | 'schools' | 'events' | 'finance' | 'admin';
+// Lazy-load heavy modals & drawers so initial workspace bundle stays lean on mobile
+const SideDrawer = lazy(() =>
+  import('./DrawerViews.tsx').then((m) => ({ default: m.SideDrawer }))
+);
+const DrawerSubpageModal = lazy(() =>
+  import('./DrawerViews.tsx').then((m) => ({ default: m.DrawerSubpageModal }))
+);
+const HomeFeatureModal = lazy(() =>
+  import('./HomeFeatureModals.tsx').then((m) => ({ default: m.HomeFeatureModal }))
+);
+const FinanceInvoiceModal = lazy(() =>
+  import('./FinanceInvoiceModal.tsx').then((m) => ({ default: m.FinanceInvoiceModal }))
+);
 
-const DASHBOARD_CACHE_PREFIX = 'bagishik_dashboard_cache_v1_';
+type BottomTab = 'home' | 'members' | 'schools' | 'events' | 'finance' | 'admin';
 
 function createEmptyDashboard(user: AppUser): UnionDashboardPayload {
   const matched = UNION_LIST.find((u) => u.id === user.unionId);
@@ -99,37 +119,25 @@ function createEmptyDashboard(user: AppUser): UnionDashboardPayload {
   };
 }
 
-function readDashboardCache(unionId: string): UnionDashboardPayload | null {
-  try {
-    const raw = localStorage.getItem(`${DASHBOARD_CACHE_PREFIX}${unionId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as UnionDashboardPayload;
-    if (parsed?.union?.id && Array.isArray(parsed?.schools)) {
-      return parsed;
-    }
-  } catch {
-    // ignore corrupt cache
+function readDashboardCache(userId: string, unionId: string): UnionDashboardPayload | null {
+  const unified = readCache<UnionDashboardPayload>(CACHE_KEYS.userDashboard(userId, unionId));
+  if (unified?.data?.union?.id && Array.isArray(unified.data.schools)) {
+    return unified.data;
   }
   return null;
 }
 
-function saveDashboardCache(unionId: string, payload: UnionDashboardPayload) {
-  const key = `${DASHBOARD_CACHE_PREFIX}${unionId}`;
-  try {
-    localStorage.setItem(key, JSON.stringify(payload));
-  } catch {
-    // Quota fallback: keep data without heavy inline base64 photos
-    try {
-      const compact: UnionDashboardPayload = {
-        ...payload,
-        gallery: [],
-        events: payload.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
-      };
-      localStorage.setItem(key, JSON.stringify(compact));
-    } catch {
-      // ignore if still over quota
-    }
-  }
+function saveDashboardCache(userId: string, unionId: string, payload: UnionDashboardPayload) {
+  writeCache(
+    CACHE_KEYS.userDashboard(userId, unionId),
+    payload,
+    CACHE_TTL.dashboard,
+    (p) => ({
+      ...p,
+      gallery: [],
+      events: p.events.map((e) => ({ ...e, photos: e.photos.slice(0, 1) })),
+    })
+  );
 }
 
 interface UnionWorkspaceProps {
@@ -147,9 +155,11 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   onLogout,
   onToast,
 }) => {
+  const [initialCache] = useState(() => readDashboardCache(user.id, user.unionId));
   const [data, setData] = useState<UnionDashboardPayload>(
-    () => readDashboardCache(user.unionId) || createEmptyDashboard(user)
+    () => initialCache || createEmptyDashboard(user)
   );
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(() => Boolean(initialCache));
   const [activeTab, setActiveTab] = useState<BottomTab>('home');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPage, setDrawerPage] = useState<DrawerPageType>(null);
@@ -236,34 +246,43 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
 
   const canEdit = user.role === 'union_admin' || user.role === 'sub_admin';
 
-  const fetchDashboard = async () => {
+  const fetchDashboard = useCallback(async () => {
+    const key = CACHE_KEYS.userDashboard(user.id, user.unionId);
     try {
-      const res = await apiFetch<UnionDashboardPayload>('/api/union/dashboard');
+      const res = await dedupeFetch(key, () =>
+        apiFetch<UnionDashboardPayload>('/api/union/dashboard')
+      );
       setData(res);
-      saveDashboardCache(user.unionId, res);
-      if (selectedSchool) {
-        const refreshed = res.schools.find((s) => s.id === selectedSchool.id) || null;
-        setSelectedSchool(refreshed);
-      }
+      setHasLoadedOnce(true);
+      saveDashboardCache(user.id, user.unionId, res);
+      setSelectedSchool((prev) =>
+        prev ? res.schools.find((s) => s.id === prev.id) || null : null
+      );
     } catch (err: unknown) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        try {
-          localStorage.removeItem(`${DASHBOARD_CACHE_PREFIX}${user.unionId}`);
-        } catch {
-          // ignore
-        }
+        clearAllPrivateUserCaches();
         onToast('error', err.message || 'আপনার অ্যাকাউন্টটি আর সক্রিয় নেই।');
         await onLogout();
         return;
       }
+      if (!hasLoadedOnce) {
+        setHasLoadedOnce(true);
+      }
       onToast('error', err instanceof Error ? err.message : 'ড্যাশবোর্ড লোড করা যায়নি।');
     }
-  };
+  }, [user.id, user.unionId, onLogout, onToast, hasLoadedOnce]);
 
   useEffect(() => {
-    setData(readDashboardCache(user.unionId) || createEmptyDashboard(user));
+    const cached = readDashboardCache(user.id, user.unionId);
+    if (cached) {
+      setData(cached);
+      setHasLoadedOnce(true);
+    } else {
+      setData(createEmptyDashboard(user));
+      setHasLoadedOnce(false);
+    }
     void fetchDashboard();
-  }, [user.unionId]);
+  }, [user.id, user.unionId]);
 
   // 3.5-second auto image slider
   useEffect(() => {
@@ -482,7 +501,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           schools: prev.schools.filter((s) => s.id !== id),
           students: prev.students.filter((st) => st.schoolId !== id),
         };
-        saveDashboardCache(user.unionId, next);
+        saveDashboardCache(user.id, user.unionId, next);
         return next;
       });
       onToast('success', 'স্কুল ও তার শিক্ষার্থী তালিকা মুছে ফেলা হয়েছে।');
@@ -748,7 +767,10 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
           {/* ==============================================================
               1. HOME TAB
              ============================================================== */}
-          {activeTab === 'home' && (
+          {activeTab === 'home' && !hasLoadedOnce && (
+            <UnionDashboardSkeleton />
+          )}
+          {activeTab === 'home' && hasLoadedOnce && (
             <motion.div
               key="tab-home"
               initial={{ opacity: 0, y: 6 }}
@@ -2959,45 +2981,53 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
         </div>
       </nav>
 
-      {/* 3-Dot Slide-Out Drawer & Modal Pages */}
-      <SideDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        user={user}
-        union={union}
-        canEdit={canEdit}
-        onSelectPage={(page) => setDrawerPage(page)}
-        onLogout={onLogout}
-        onRefresh={fetchDashboard}
-        onToast={onToast}
-      />
+      {/* 3-Dot Slide-Out Drawer & Modal Pages (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {drawerOpen && (
+          <SideDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            user={user}
+            union={union}
+            canEdit={canEdit}
+            onSelectPage={(page) => setDrawerPage(page)}
+            onLogout={onLogout}
+            onRefresh={fetchDashboard}
+            onToast={onToast}
+          />
+        )}
 
-      <DrawerSubpageModal
-        activePage={drawerPage}
-        onClose={() => setDrawerPage(null)}
-        union={union}
-        canEdit={canEdit}
-        policies={data.policies}
-        birthdayCards={data.birthdayCards}
-        globalSettings={data.globalSettings}
-        committeeDirectors={data.committeeDirectors}
-        onRefresh={fetchDashboard}
-        onToast={onToast}
-      />
+        {drawerPage && (
+          <DrawerSubpageModal
+            activePage={drawerPage}
+            onClose={() => setDrawerPage(null)}
+            union={union}
+            canEdit={canEdit}
+            policies={data.policies}
+            birthdayCards={data.birthdayCards}
+            globalSettings={data.globalSettings}
+            committeeDirectors={data.committeeDirectors}
+            onRefresh={fetchDashboard}
+            onToast={onToast}
+          />
+        )}
 
-      <HomeFeatureModal
-        activeFeature={homeFeatureModal}
-        onClose={() => setHomeFeatureModal(null)}
-        union={union}
-        canEdit={canEdit}
-        gallery={data.gallery}
-        monthlyFees={data.monthlyFees}
-        meetings={data.meetings}
-        trainers={data.trainers || []}
-        schools={data.schools || []}
-        onRefresh={fetchDashboard}
-        onToast={onToast}
-      />
+        {homeFeatureModal && (
+          <HomeFeatureModal
+            activeFeature={homeFeatureModal}
+            onClose={() => setHomeFeatureModal(null)}
+            union={union}
+            canEdit={canEdit}
+            gallery={data.gallery}
+            monthlyFees={data.monthlyFees}
+            meetings={data.meetings}
+            trainers={data.trainers || []}
+            schools={data.schools || []}
+            onRefresh={fetchDashboard}
+            onToast={onToast}
+          />
+        )}
+      </Suspense>
 
       {/* Facebook-Style Event Full-Photo Lightbox & Album Viewer */}
       <AnimatePresence>
@@ -3182,14 +3212,18 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
       </AnimatePresence>
 
       {/* Formal Bengali Invoice / Bill Preview & PNG Download Modal */}
-      <FinanceInvoiceModal
-        open={Boolean(invoiceTarget)}
-        onClose={() => setInvoiceTarget(null)}
-        union={union}
-        scopeTitle={invoiceTarget?.scopeTitle || 'চূড়ান্ত হিসাব'}
-        transactions={invoiceTarget?.transactions || []}
-        onToast={onToast}
-      />
+      {invoiceTarget && (
+        <Suspense fallback={null}>
+          <FinanceInvoiceModal
+            open={true}
+            onClose={() => setInvoiceTarget(null)}
+            union={union}
+            scopeTitle={invoiceTarget.scopeTitle}
+            transactions={invoiceTarget.transactions}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

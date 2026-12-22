@@ -51,22 +51,10 @@ interface AuthPortalProps {
 
 const TealBackdropDecor: React.FC = () => (
   <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-    {/* Animated floating translucent geometric elements matching reference */}
-    <motion.div
-      animate={{ y: [0, -10, 0], rotate: [0, 8, 0] }}
-      transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-      className="absolute -top-10 -right-10 w-44 h-44 rounded-full border-[18px] border-white/10"
-    />
-    <motion.div
-      animate={{ y: [0, 10, 0], rotate: [0, -12, 0] }}
-      transition={{ duration: 7.5, repeat: Infinity, ease: 'easeInOut' }}
-      className="absolute top-12 left-6 w-20 h-20 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/15 rotate-12"
-    />
-    <motion.div
-      animate={{ scale: [1, 1.08, 1] }}
-      transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
-      className="absolute bottom-6 right-10 w-24 h-24 rounded-full bg-cyan-200/15 blur-sm"
-    />
+    {/* Lightweight static translucent geometric elements (zero continuous GPU loops on mobile) */}
+    <div className="absolute -top-10 -right-10 w-44 h-44 rounded-full border-[18px] border-white/10" />
+    <div className="absolute top-12 left-6 w-20 h-20 rounded-2xl bg-white/10 border border-white/15 rotate-12" />
+    <div className="absolute bottom-6 right-10 w-24 h-24 rounded-full bg-cyan-200/15" />
     <svg
       className="absolute bottom-4 left-8 w-20 h-20 text-white/15"
       viewBox="0 0 100 100"
@@ -306,17 +294,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 transition={{ duration: 0.3 }}
                 className="relative z-10 flex flex-col items-center text-center pt-2 pb-2"
               >
-                <motion.div
-                  animate={{ y: [0, -6, 0] }}
-                  transition={{ duration: 3.5, repeat: Infinity, ease: 'easeInOut' }}
-                  className="p-2 rounded-full bg-white/20 backdrop-blur-md border border-white/35 shadow-xl mb-4"
-                >
+                <div className="p-2 rounded-full bg-white/20 border border-white/35 shadow-xl mb-4">
                   <LogoBadge
                     src={globalSettings.appLogoUrl}
                     alt={globalSettings.appName}
                     sizeClass="w-24 h-24 sm:w-28 sm:h-28"
                   />
-                </motion.div>
+                </div>
                 <p className="text-xs sm:text-sm font-semibold tracking-wide text-cyan-50/95">
                   বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)
                 </p>
@@ -362,17 +346,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </div>
 
                 {/* Decorative floating mini card illustration matching reference */}
-                <motion.div
-                  animate={{ y: [0, -5, 0] }}
-                  transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
-                  className="hidden sm:flex flex-col gap-1.5 w-24 p-2.5 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 shrink-0"
-                >
+                <div className="hidden sm:flex flex-col gap-1.5 w-24 p-2.5 rounded-2xl bg-white/15 border border-white/25 shrink-0">
                   <div className="h-2 w-12 rounded-full bg-white/60" />
                   <div className="h-2 w-16 rounded-full bg-white/35" />
                   <div className="mt-1 h-8 rounded-lg bg-white/20 flex items-center justify-center">
                     <ShieldCheck className="w-4 h-4 text-white" />
                   </div>
-                </motion.div>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
@@ -392,11 +372,18 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 className="text-center space-y-5"
               >
                 <div className="flex justify-center">
-                  <img
-                    src="/bagishik-wordmark.png"
-                    alt="বাগীশিক"
-                    className="h-14 sm:h-16 w-auto max-w-[230px] sm:max-w-[260px] object-contain dark:bg-white/95 dark:px-4 dark:py-2 dark:rounded-2xl"
-                  />
+                  <picture>
+                    <source srcSet="/bagishik-wordmark.webp" type="image/webp" />
+                    <img
+                      src="/bagishik-wordmark.png"
+                      alt="বাগীশিক"
+                      width={640}
+                      height={261}
+                      decoding="async"
+                      fetchPriority="high"
+                      className="h-14 sm:h-16 w-auto max-w-[230px] sm:max-w-[260px] object-contain dark:bg-white/95 dark:px-4 dark:py-2 dark:rounded-2xl"
+                    />
+                  </picture>
                 </div>
 
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white leading-snug [text-wrap:balance]">
@@ -414,21 +401,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 )}
 
                 <div className="pt-2 space-y-2.5">
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.02, y: -1 }}
-                    whileTap={{ scale: 0.97 }}
                     onClick={() => setStep('register')}
-                    className="w-full min-h-[54px] px-8 py-3.5 rounded-full bg-gradient-to-r from-[#0C8C96] to-[#17BFC8] text-white font-semibold text-base shadow-lg shadow-teal-500/30 flex items-center justify-center gap-2.5 cursor-pointer"
+                    className="w-full min-h-[54px] px-8 py-3.5 rounded-full bg-gradient-to-r from-[#0C8C96] to-[#17BFC8] text-white font-semibold text-base shadow-lg shadow-teal-500/30 flex items-center justify-center gap-2.5 cursor-pointer hover:brightness-105 active:scale-[0.98] transition-transform"
                   >
                     <span>Get Start</span>
-                    <motion.span
-                      animate={{ x: [0, 5, 0] }}
-                      transition={{ repeat: Infinity, duration: 1.5, ease: 'easeInOut' }}
-                    >
-                      <ArrowRight className="w-5 h-5" />
-                    </motion.span>
-                  </motion.button>
+                    <ArrowRight className="w-5 h-5" />
+                  </button>
 
                   <PWAInstallActionButton variant="welcome" onToast={onToast} />
                 </div>
