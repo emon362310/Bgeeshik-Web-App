@@ -11,9 +11,11 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileText,
   GraduationCap,
   KeyRound,
   Phone,
+  PieChart,
   Plus,
   RefreshCw,
   School,
@@ -29,6 +31,15 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch, copyTextToClipboard, readFileAsResizedDataUrl } from '../lib/api.ts';
+import {
+  buildDailyFullAttendancePdfPages,
+  buildDailySummaryAttendancePdfPages,
+  downloadDataUrlPagesAsPdf,
+  formatBengaliFullDate,
+  toBengaliNum,
+  type DailyAttendancePdfInput,
+  type DailyPdfVariant,
+} from '../lib/attendancePdf.ts';
 import { NAV_SPRING, VIEW_TRANSITION, VIEW_VARIANTS } from '../lib/motionPresets.ts';
 import type {
   AdminAttendanceTeacherEntry,
@@ -289,6 +300,17 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
   const [deletingMonth, setDeletingMonth] = useState<boolean>(false);
   const [exportingSheet, setExportingSheet] = useState(false);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [dailyDate, setDailyDate] = useState<string>(() => {
+    const today = new Date();
+    const y = today.getFullYear();
+    const m = String(today.getMonth() + 1).padStart(2, '0');
+    const d = String(today.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  });
+  const [exportingDailyPdf, setExportingDailyPdf] = useState<DailyPdfVariant | null>(null);
+  const [dailyPreviewVariant, setDailyPreviewVariant] = useState<DailyPdfVariant | null>(null);
+  const [dailyPreviewPages, setDailyPreviewPages] = useState<string[]>([]);
+  const [dailyPreviewLoading, setDailyPreviewLoading] = useState<boolean>(false);
 
   // ============================================================================
   // DATA LOADERS
@@ -672,6 +694,161 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
       avgRate,
     };
   }, [studentRows]);
+
+  const latestRecordedDateInMonth = useMemo(() => {
+    let latest = '';
+    for (const r of attRecords) {
+      if (r.attendanceDate && r.attendanceDate.startsWith(monthKey) && r.attendanceDate > latest) {
+        latest = r.attendanceDate;
+      }
+    }
+    return latest;
+  }, [attRecords, monthKey]);
+
+  useEffect(() => {
+    if (dailyDate.startsWith(monthKey)) return;
+    if (latestRecordedDateInMonth) {
+      setDailyDate(latestRecordedDateInMonth);
+      return;
+    }
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    if (todayStr.startsWith(monthKey)) {
+      setDailyDate(todayStr);
+    } else {
+      setDailyDate(`${monthKey}-01`);
+    }
+  }, [monthKey, latestRecordedDateInMonth, dailyDate]);
+
+  const dailyPdfPayload = useMemo<DailyAttendancePdfInput>(() => {
+    let present = 0;
+    let absent = 0;
+    let late = 0;
+    let leave = 0;
+    let unmarked = 0;
+
+    const rows = studentRows.map((row) => {
+      const rec = attendanceLookup.get(`${row.student.id}__${dailyDate}`);
+      const status: AttendanceStatus | 'unmarked' = rec ? rec.status : 'unmarked';
+      if (status === 'present') present++;
+      else if (status === 'absent') absent++;
+      else if (status === 'late') late++;
+      else if (status === 'leave') leave++;
+      else unmarked++;
+
+      return {
+        serial: row.serial,
+        studentName: row.student.name,
+        className: row.student.className,
+        schoolName: row.schoolName,
+        unionName: row.unionName,
+        guardianPhone: row.student.guardianPhone || '',
+        status,
+        teacherName: rec?.teacherName,
+        remarks: rec?.remarks,
+      };
+    });
+
+    const total = rows.length;
+    const marked = present + absent + late + leave;
+    const ratePct = marked > 0 ? Math.round(((present + late) / marked) * 100) : 0;
+
+    return {
+      appName: appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)',
+      unionLabel: attUnionFilter
+        ? unionNameMap.get(attUnionFilter) || 'নির্বাচিত ইউনিয়ন'
+        : 'সকল ১৩টি ইউনিয়ন',
+      schoolLabel: attSchoolFilter
+        ? schoolMap.get(attSchoolFilter)?.schoolName || 'নির্বাচিত গীতা স্কুল'
+        : 'সকল গীতা স্কুল',
+      dateKey: dailyDate,
+      summary: { total, present, absent, late, leave, unmarked, marked, ratePct },
+      rows,
+    };
+  }, [studentRows, attendanceLookup, dailyDate, appName, attUnionFilter, attSchoolFilter, unionNameMap, schoolMap]);
+
+  const selectedDailyDayNumber = useMemo(() => {
+    if (!dailyDate.startsWith(`${monthKey}-`)) return null;
+    const dayNum = Number(dailyDate.slice(8, 10));
+    return Number.isFinite(dayNum) && dayNum >= 1 ? dayNum : null;
+  }, [dailyDate, monthKey]);
+
+  const buildDailyPages = async (variant: DailyPdfVariant): Promise<string[]> => {
+    if (variant === 'full') {
+      return buildDailyFullAttendancePdfPages(dailyPdfPayload);
+    }
+    return buildDailySummaryAttendancePdfPages(dailyPdfPayload);
+  };
+
+  const handleDownloadDailyPdf = async (variant: DailyPdfVariant) => {
+    if (dailyPdfPayload.rows.length === 0) {
+      onToast('error', 'ডাউনলোড করার জন্য কোনো শিক্ষার্থী পাওয়া যায়নি।');
+      return;
+    }
+    setExportingDailyPdf(variant);
+    try {
+      const pages = await buildDailyPages(variant);
+      const filename =
+        variant === 'full'
+          ? `bagishik-daily-attendance-full-${dailyDate}.pdf`
+          : `bagishik-daily-attendance-summary-${dailyDate}.pdf`;
+      downloadDataUrlPagesAsPdf(pages, filename);
+      onToast(
+        'success',
+        variant === 'full'
+          ? `${formatBengaliFullDate(dailyDate).full} তারিখের সম্পূর্ণ উপস্থিতি PDF ডাউনলোড হয়েছে!`
+          : `${formatBengaliFullDate(dailyDate).full} তারিখের সারসংক্ষেপ PDF ডাউনলোড হয়েছে!`
+      );
+    } catch (err: unknown) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'দৈনিক PDF তৈরি করতে সমস্যা হয়েছে।'
+      );
+    } finally {
+      setExportingDailyPdf(null);
+    }
+  };
+
+  const handleOpenDailyPdfPreview = async (variant: DailyPdfVariant) => {
+    if (dailyPdfPayload.rows.length === 0) {
+      onToast('error', 'প্রিভিউ দেখানোর জন্য কোনো শিক্ষার্থী পাওয়া যায়নি।');
+      return;
+    }
+    setDailyPreviewVariant(variant);
+    setDailyPreviewLoading(true);
+    setDailyPreviewPages([]);
+    try {
+      const pages = await buildDailyPages(variant);
+      setDailyPreviewPages(pages);
+    } catch (err: unknown) {
+      setDailyPreviewVariant(null);
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'PDF প্রিভিউ তৈরি করতে সমস্যা হয়েছে।'
+      );
+    } finally {
+      setDailyPreviewLoading(false);
+    }
+  };
+
+  const handleSwitchDailyPreviewTab = async (variant: DailyPdfVariant) => {
+    if (dailyPreviewVariant === variant && dailyPreviewPages.length > 0) return;
+    setDailyPreviewVariant(variant);
+    setDailyPreviewLoading(true);
+    try {
+      const pages = await buildDailyPages(variant);
+      setDailyPreviewPages(pages);
+    } catch (err: unknown) {
+      onToast(
+        'error',
+        err instanceof Error ? err.message : 'PDF প্রিভিউ পরিবর্তন করতে সমস্যা হয়েছে।'
+      );
+    } finally {
+      setDailyPreviewLoading(false);
+    }
+  };
 
   const handleDeleteAttendanceRecord = async (recordId: string) => {
     try {
@@ -2339,6 +2516,114 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
           ))}
           <span className="text-slate-400">· (কলাম শিটের ঘরে ক্লিক করে সরাসরি হাজিরা সংশোধনও করা যাবে)</span>
         </div>
+
+        {/* Daily Attendance PDF Export Bar */}
+        <div className="pt-4 mt-1 border-t border-slate-200/80 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white leading-tight">
+                  দৈনিক উপস্থিতি PDF রিপোর্ট
+                </p>
+                <p className="text-[10.5px] text-slate-500 leading-tight">
+                  তারিখ বেছে সম্পূর্ণ তালিকা অথবা শুধু হিসাবের সারসংক্ষেপ PDF নিন
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={dailyDate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (!next) return;
+                  setDailyDate(next);
+                  const nextMonth = next.slice(0, 7);
+                  if (nextMonth && nextMonth !== monthKey) {
+                    setMonthKey(nextMonth);
+                  }
+                }}
+                className="min-h-[36px] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D101B] text-xs font-mono font-medium"
+                aria-label="দৈনিক PDF তারিখ নির্বাচন"
+              />
+              {latestRecordedDateInMonth && latestRecordedDateInMonth !== dailyDate && (
+                <button
+                  type="button"
+                  onClick={() => setDailyDate(latestRecordedDateInMonth)}
+                  className="min-h-[36px] px-2.5 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-950/70 cursor-pointer whitespace-nowrap"
+                >
+                  সর্বশেষ হাজিরা ({toBengaliNum(Number(latestRecordedDateInMonth.slice(8, 10)))}{' '}
+                  {BENGALI_MONTHS[Math.max(0, Number(latestRecordedDateInMonth.slice(5, 7)) - 1)]})
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              <span className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 tabular-nums">
+                মোট: {toBengaliNum(dailyPdfPayload.summary.total)}
+              </span>
+              <span className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 tabular-nums">
+                উপস্থিত: {toBengaliNum(dailyPdfPayload.summary.present)}
+              </span>
+              <span className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 tabular-nums">
+                অনুপস্থিত: {toBengaliNum(dailyPdfPayload.summary.absent)}
+              </span>
+              {dailyPdfPayload.summary.late > 0 && (
+                <span className="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 tabular-nums">
+                  দেরি: {toBengaliNum(dailyPdfPayload.summary.late)}
+                </span>
+              )}
+              <span className="px-2 py-1 rounded-lg bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 tabular-nums">
+                ছুটি: {toBengaliNum(dailyPdfPayload.summary.leave)}
+              </span>
+              {dailyPdfPayload.summary.unmarked > 0 && (
+                <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 tabular-nums">
+                  বাকি: {toBengaliNum(dailyPdfPayload.summary.unmarked)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleOpenDailyPdfPreview('full')}
+              disabled={attLoading || exportingDailyPdf !== null}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D101B] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>PDF প্রিভিউ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleDownloadDailyPdf('full')}
+              disabled={attLoading || exportingDailyPdf !== null}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] hover:brightness-105 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>
+                {exportingDailyPdf === 'full' ? 'তৈরি হচ্ছে...' : 'সম্পূর্ণ PDF (নামসহ)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleDownloadDailyPdf('summary')}
+              disabled={attLoading || exportingDailyPdf !== null}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+            >
+              <PieChart className="w-3.5 h-3.5" />
+              <span>
+                {exportingDailyPdf === 'summary' ? 'তৈরি হচ্ছে...' : 'সারসংক্ষেপ PDF (হিসাব)'}
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Attendance Data Display */}
@@ -2395,14 +2680,31 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                     <th className="py-3 px-3 text-left min-w-[140px] border-r border-slate-200 dark:border-slate-800">
                       স্কুল
                     </th>
-                    {dayNumbers.map((d) => (
-                      <th
-                        key={d}
-                        className="py-3 px-1 text-center font-mono tabular-nums min-w-[32px] border-r border-slate-100 dark:border-slate-800/70"
-                      >
-                        {String(d).padStart(2, '0')}
-                      </th>
-                    ))}
+                    {dayNumbers.map((d) => {
+                      const isSelectedDay = selectedDailyDayNumber === d;
+                      const dateStr = `${monthKey}-${String(d).padStart(2, '0')}`;
+                      return (
+                        <th
+                          key={d}
+                          className={`py-2 px-0.5 text-center font-mono tabular-nums min-w-[32px] border-r border-slate-100 dark:border-slate-800/70 ${
+                            isSelectedDay ? 'bg-indigo-50 dark:bg-indigo-950/50' : ''
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setDailyDate(dateStr)}
+                            title={`${formatBengaliFullDate(dateStr).full} তারিখের দৈনিক PDF সিলেক্ট করুন`}
+                            className={`w-7 h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              isSelectedDay
+                                ? 'bg-[#6D4AFF] text-white font-bold shadow-xs'
+                                : 'hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {String(d).padStart(2, '0')}
+                          </button>
+                        </th>
+                      );
+                    })}
                     <th className="py-3 px-2.5 text-center font-sans text-[11px] font-bold text-emerald-700 dark:text-emerald-400 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       Present
                     </th>
@@ -2707,6 +3009,107 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
                 alt="মাসিক উপস্থিতি শিট প্রিভিউ"
                 className="w-full h-auto rounded-lg border border-slate-300 dark:border-slate-700 shadow-md"
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Daily Attendance PDF Preview Modal */}
+      {dailyPreviewVariant && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5 flex items-center justify-center">
+          <div className="bg-white dark:bg-[#151828] rounded-2xl border border-slate-200 dark:border-slate-800 max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  দৈনিক উপস্থিতি PDF প্রিভিউ — {formatBengaliFullDate(dailyDate).full}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {dailyPdfPayload.unionLabel} · {dailyPdfPayload.schoolLabel}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center p-1 bg-slate-100 dark:bg-[#0D101B] rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => void handleSwitchDailyPreviewTab('full')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors inline-flex items-center gap-1 ${
+                      dailyPreviewVariant === 'full'
+                        ? 'bg-white dark:bg-[#151828] text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>সম্পূর্ণ তালিকা</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSwitchDailyPreviewTab('summary')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors inline-flex items-center gap-1 ${
+                      dailyPreviewVariant === 'summary'
+                        ? 'bg-white dark:bg-[#151828] text-emerald-700 dark:text-emerald-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <PieChart className="w-3.5 h-3.5" />
+                    <span>সারসংক্ষেপ হিসাব</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={dailyPreviewLoading || exportingDailyPdf !== null}
+                  onClick={() => void handleDownloadDailyPdf(dailyPreviewVariant)}
+                  className={`px-4 py-1.5 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                    dailyPreviewVariant === 'full'
+                      ? 'bg-gradient-to-r from-[#4F46E5] to-[#7C3AED]'
+                      : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingDailyPdf === dailyPreviewVariant
+                      ? 'ডাউনলোড হচ্ছে...'
+                      : 'PDF ডাউনলোড'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDailyPreviewVariant(null);
+                    setDailyPreviewPages([]);
+                  }}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  aria-label="প্রিভিউ বন্ধ করুন"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-auto bg-slate-100 dark:bg-[#0B0E17] space-y-5 flex-1">
+              {dailyPreviewLoading ? (
+                <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
+                  <div className="w-8 h-8 rounded-full border-4 border-[#6D4AFF] border-t-transparent animate-spin" />
+                  <p className="text-xs font-semibold">দৈনিক PDF পেজ তৈরি হচ্ছে...</p>
+                </div>
+              ) : (
+                dailyPreviewPages.map((src, idx) => (
+                  <div key={idx} className="space-y-1.5">
+                    {dailyPreviewPages.length > 1 && (
+                      <p className="text-[11px] font-semibold text-slate-500 text-center">
+                        পৃষ্ঠা {toBengaliNum(idx + 1)} / {toBengaliNum(dailyPreviewPages.length)}
+                      </p>
+                    )}
+                    <img
+                      src={src}
+                      alt={`দৈনিক উপস্থিতি PDF পৃষ্ঠা ${idx + 1}`}
+                      className="w-full max-w-[780px] mx-auto h-auto rounded-lg border border-slate-300 dark:border-slate-700 shadow-lg bg-white"
+                    />
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
