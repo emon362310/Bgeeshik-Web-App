@@ -45,6 +45,7 @@ import {
   HOME_FEATURE_ICONS,
   sortCommitteeMembers,
   UNION_LIST,
+  type SchoolStudent,
   type UnionDashboardPayload,
   type UnionMember,
   type UnionSchool,
@@ -206,6 +207,14 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   const [stuClass, setStuClass] = useState('');
   const [stuPhone, setStuPhone] = useState('');
   const [stuPhoto, setStuPhoto] = useState('');
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [editStudentForm, setEditStudentForm] = useState({
+    schoolId: '',
+    name: '',
+    className: '',
+    guardianPhone: '',
+    photoUrl: '',
+  });
 
   // Events state
   const [showEventForm, setShowEventForm] = useState(false);
@@ -521,6 +530,31 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     } catch (err: unknown) {
       onToast('error', err instanceof Error ? err.message : 'ছবি নেওয়া যায়নি।');
     }
+    e.target.value = '';
+  };
+
+  const handleEditStudentPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const url = await readFileAsResizedDataUrl(file, 500, 0.82);
+      setEditStudentForm((prev) => ({ ...prev, photoUrl: url }));
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'ছবি নেওয়া যায়নি।');
+    }
+    e.target.value = '';
+  };
+
+  const startEditStudent = (st: SchoolStudent) => {
+    setShowStudentForm(false);
+    setEditingStudentId(st.id);
+    setEditStudentForm({
+      schoolId: st.schoolId,
+      name: st.name,
+      className: st.className,
+      guardianPhone: st.guardianPhone,
+      photoUrl: st.photoUrl || '',
+    });
   };
 
   const handleCreateStudent = async (e: React.FormEvent) => {
@@ -552,9 +586,36 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
     }
   };
 
+  const handleSaveStudentEdit = async (e: React.FormEvent, id: string) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/union/students/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          schoolId: editStudentForm.schoolId,
+          name: editStudentForm.name,
+          className: editStudentForm.className,
+          guardianPhone: editStudentForm.guardianPhone,
+          photoUrl: editStudentForm.photoUrl,
+        }),
+      });
+      setEditingStudentId(null);
+      onToast('success', 'শিক্ষার্থীর তথ্য ও ছবি আপডেট হয়েছে!');
+      await fetchDashboard();
+    } catch (err: unknown) {
+      onToast('error', err instanceof Error ? err.message : 'আপডেট করা যায়নি।');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleDeleteStudent = async (id: string) => {
     try {
       await apiFetch(`/api/union/students/${id}`, { method: 'DELETE' });
+      if (editingStudentId === id) {
+        setEditingStudentId(null);
+      }
       onToast('success', 'শিক্ষার্থী মুছে ফেলা হয়েছে।');
       await fetchDashboard();
     } catch (err: unknown) {
@@ -1523,6 +1584,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                         onClick={() => {
                           setSelectedSchool(null);
                           setShowStudentForm(false);
+                          setEditingStudentId(null);
                         }}
                         className="min-h-[42px] px-4 py-2 rounded-full border border-teal-100 dark:border-slate-700 bg-white dark:bg-[#121D22] flex items-center gap-1.5 text-xs font-semibold text-[#0A7D86] dark:text-teal-300 cursor-pointer"
                       >
@@ -1584,16 +1646,32 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                           className="min-h-[44px] px-4 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
                         />
                       </div>
-                      <div className="flex items-center gap-4 flex-wrap">
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {stuPhoto && (
+                          <img
+                            src={stuPhoto}
+                            alt="শিক্ষার্থীর ছবি"
+                            className="w-11 h-11 rounded-xl object-cover border border-teal-300 dark:border-teal-700 bg-white"
+                          />
+                        )}
                         <label className="min-h-[44px] px-4 py-2 rounded-2xl border border-dashed border-teal-300 dark:border-slate-700 bg-[#F4FAFA] dark:bg-[#19262C] flex items-center gap-2 cursor-pointer text-sm">
                           <Upload className="w-4 h-4 text-[#0E9AA3] dark:text-teal-400" />
-                          <span>{stuPhoto ? 'ছবি নির্বাচিত হয়েছে' : 'শিক্ষার্থীর ছবি আপলোড'}</span>
+                          <span>{stuPhoto ? 'ছবি পরিবর্তন করুন' : 'শিক্ষার্থীর ছবি আপলোড'}</span>
                           <input type="file" accept="image/*" onChange={handleStudentPhoto} className="hidden" />
                         </label>
+                        {stuPhoto && (
+                          <button
+                            type="button"
+                            onClick={() => setStuPhoto('')}
+                            className="min-h-[44px] px-3.5 py-2 rounded-2xl border border-rose-200 bg-white/85 dark:bg-[#19262C] text-xs font-semibold text-rose-600 dark:text-rose-400 cursor-pointer"
+                          >
+                            ছবি সরান
+                          </button>
+                        )}
                         <button
                           type="submit"
                           disabled={submitting}
-                          className="min-h-[44px] px-6 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+                          className="min-h-[44px] px-6 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                         >
                           {submitting ? 'যুক্ত হচ্ছে...' : 'শিক্ষার্থী সংরক্ষণ করুন'}
                         </button>
@@ -1615,48 +1693,201 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                         {schoolStudents.map((st) => (
                           <div
                             key={st.id}
-                            className="relative overflow-hidden bg-gradient-to-br from-[#CFEFF3] via-[#BDE5EB] to-[#AADCE4] dark:from-[#10242B] dark:via-[#132B33] dark:to-[#16343E] rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 p-4 pl-5 flex items-center justify-between gap-3.5 shadow-[0_8px_22px_rgba(8,122,130,0.12)] hover:shadow-[0_12px_28px_rgba(8,122,130,0.18)] transition-all"
+                            className={`relative overflow-hidden bg-gradient-to-br from-[#CFEFF3] via-[#BDE5EB] to-[#AADCE4] dark:from-[#10242B] dark:via-[#132B33] dark:to-[#16343E] rounded-3xl border border-[#72C8D4] dark:border-teal-800/70 p-4 pl-5 shadow-[0_8px_22px_rgba(8,122,130,0.12)] hover:shadow-[0_12px_28px_rgba(8,122,130,0.18)] transition-all ${
+                              editingStudentId === st.id
+                                ? 'md:col-span-2'
+                                : 'flex items-center justify-between gap-3.5'
+                            }`}
                           >
                             <span
                               aria-hidden="true"
                               className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-[#0E9AA3] to-[#29DDE6]"
                             />
-                            <div className="flex items-center gap-3.5 min-w-0">
-                              <div className="p-[2px] rounded-2xl bg-gradient-to-br from-[#0E9AA3] to-[#29DDE6] shadow-sm shrink-0">
-                                <SafeImage
-                                  src={st.photoUrl}
-                                  alt={st.name}
-                                  fallbackLabel={st.name.slice(0, 2)}
-                                  className="w-15 h-15 rounded-[14px] object-cover bg-white dark:bg-[#121D22]"
-                                />
-                              </div>
-                              <div className="min-w-0 space-y-1">
-                                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                                  {st.name}
-                                </h4>
-                                <p className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-500/12 dark:bg-teal-400/15 text-xs font-bold text-[#087A82] dark:text-teal-300">
-                                  শ্রেণি: {st.className}
-                                </p>
-                                <div>
-                                  <a
-                                    href={`tel:${st.guardianPhone}`}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/90 dark:bg-[#19262C] border border-teal-100 dark:border-slate-700/80 text-xs font-mono font-semibold tabular-nums text-[#0A7D86] dark:text-teal-300 hover:bg-teal-50 transition-colors"
-                                  >
-                                    <Phone className="w-3 h-3" />
-                                    <span>অভিভাবক: {st.guardianPhone}</span>
-                                  </a>
-                                </div>
-                              </div>
-                            </div>
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteStudent(st.id)}
-                                className="min-h-[38px] min-w-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 flex items-center justify-center shrink-0 cursor-pointer"
-                                aria-label="শিক্ষার্থী ডিলিট"
+                            {editingStudentId === st.id ? (
+                              <form
+                                onSubmit={(e) => handleSaveStudentEdit(e, st.id)}
+                                className="space-y-3"
                               >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-xs font-bold text-[#087A82] dark:text-teal-300">
+                                    শিক্ষার্থীর তথ্য ও ছবি এডিট করুন
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingStudentId(null)}
+                                    className="text-xs text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>বাতিল</span>
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                  <input
+                                    type="text"
+                                    value={editStudentForm.name}
+                                    onChange={(e) =>
+                                      setEditStudentForm((prev) => ({
+                                        ...prev,
+                                        name: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="শিক্ষার্থীর নাম"
+                                    required
+                                    className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editStudentForm.className}
+                                    onChange={(e) =>
+                                      setEditStudentForm((prev) => ({
+                                        ...prev,
+                                        className: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="শ্রেণি (যেমন: ৫ম শ্রেণি)"
+                                    required
+                                    className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                                  />
+                                  <input
+                                    type="tel"
+                                    value={editStudentForm.guardianPhone}
+                                    onChange={(e) =>
+                                      setEditStudentForm((prev) => ({
+                                        ...prev,
+                                        guardianPhone: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="অভিভাবকের মোবাইল নাম্বার"
+                                    required
+                                    className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                                  />
+                                  {schools.length > 1 && (
+                                    <select
+                                      value={editStudentForm.schoolId}
+                                      onChange={(e) =>
+                                        setEditStudentForm((prev) => ({
+                                          ...prev,
+                                          schoolId: e.target.value,
+                                        }))
+                                      }
+                                      className="sm:col-span-2 lg:col-span-3 min-h-[42px] px-3.5 py-2 rounded-2xl border border-teal-100/80 dark:border-slate-700/80 bg-[#F3F6F7] dark:bg-[#19262C] text-sm focus:outline-none focus:ring-2 focus:ring-[#13B4BC]/40"
+                                    >
+                                      {schools.map((sc) => (
+                                        <option key={sc.id} value={sc.id}>
+                                          স্কুল: {sc.schoolName}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between gap-3 flex-wrap">
+                                  <div className="flex items-center gap-2.5 flex-wrap">
+                                    <div className="p-[2px] rounded-xl bg-gradient-to-br from-[#0E9AA3] to-[#29DDE6] shrink-0">
+                                      <SafeImage
+                                        src={editStudentForm.photoUrl}
+                                        alt={editStudentForm.name || st.name}
+                                        fallbackLabel={(editStudentForm.name || st.name).slice(0, 2)}
+                                        className="w-11 h-11 rounded-[10px] object-cover bg-white dark:bg-[#121D22]"
+                                      />
+                                    </div>
+                                    <label className="min-h-[40px] px-3.5 py-1.5 rounded-2xl border border-dashed border-teal-400 dark:border-slate-700 bg-[#F4FAFA] dark:bg-[#19262C] flex items-center gap-2 cursor-pointer text-xs font-semibold">
+                                      <Upload className="w-3.5 h-3.5 text-[#0E9AA3]" />
+                                      <span>
+                                        {editStudentForm.photoUrl ? 'ছবি পরিবর্তন' : 'ছবি আপলোড'}
+                                      </span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={handleEditStudentPhoto}
+                                      />
+                                    </label>
+                                    {editStudentForm.photoUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditStudentForm((prev) => ({
+                                            ...prev,
+                                            photoUrl: '',
+                                          }))
+                                        }
+                                        className="min-h-[40px] px-3 rounded-2xl border border-rose-200 bg-white/85 dark:bg-[#19262C] text-xs font-semibold text-rose-600 dark:text-rose-400 cursor-pointer"
+                                      >
+                                        ছবি সরান
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingStudentId(null)}
+                                      disabled={submitting}
+                                      className="min-h-[40px] px-4 rounded-full border border-teal-200 dark:border-slate-700 bg-white/80 dark:bg-[#19262C] text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                    >
+                                      বাতিল
+                                    </button>
+                                    <button
+                                      type="submit"
+                                      disabled={submitting}
+                                      className="min-h-[40px] px-5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {submitting ? 'আপডেট হচ্ছে...' : 'তথ্য আপডেট করুন'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </form>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-3.5 min-w-0">
+                                  <div className="p-[2px] rounded-2xl bg-gradient-to-br from-[#0E9AA3] to-[#29DDE6] shadow-sm shrink-0">
+                                    <SafeImage
+                                      src={st.photoUrl}
+                                      alt={st.name}
+                                      fallbackLabel={st.name.slice(0, 2)}
+                                      className="w-15 h-15 rounded-[14px] object-cover bg-white dark:bg-[#121D22]"
+                                    />
+                                  </div>
+                                  <div className="min-w-0 space-y-1">
+                                    <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                                      {st.name}
+                                    </h4>
+                                    <p className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-500/12 dark:bg-teal-400/15 text-xs font-bold text-[#087A82] dark:text-teal-300">
+                                      শ্রেণি: {st.className}
+                                    </p>
+                                    <div>
+                                      <a
+                                        href={`tel:${st.guardianPhone}`}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/90 dark:bg-[#19262C] border border-teal-100 dark:border-slate-700/80 text-xs font-mono font-semibold tabular-nums text-[#0A7D86] dark:text-teal-300 hover:bg-teal-50 transition-colors"
+                                      >
+                                        <Phone className="w-3 h-3" />
+                                        <span>অভিভাবক: {st.guardianPhone}</span>
+                                      </a>
+                                    </div>
+                                  </div>
+                                </div>
+                                {canEdit && (
+                                  <div className="flex flex-col sm:flex-row items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditStudent(st)}
+                                      className="min-h-[36px] min-w-[36px] rounded-xl bg-white/85 dark:bg-[#19262C] border border-teal-200/80 dark:border-slate-700 text-[#087A82] dark:text-teal-300 hover:bg-teal-50 flex items-center justify-center cursor-pointer"
+                                      aria-label="শিক্ষার্থী এডিট করুন"
+                                      title="শিক্ষার্থীর তথ্য ও ছবি এডিট করুন"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteStudent(st.id)}
+                                      className="min-h-[36px] min-w-[36px] rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 flex items-center justify-center cursor-pointer"
+                                      aria-label="শিক্ষার্থী ডিলিট"
+                                      title="শিক্ষার্থী ডিলিট করুন"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                )}
+                              </>
                             )}
                           </div>
                         ))}

@@ -2358,6 +2358,28 @@ class BagishikStore {
     }
     this.lastSyncAt = new Date().toISOString();
     this.lastSyncError = null;
+    this.invalidateReadCaches();
+    return { ok: true };
+  }
+
+  public async upsertStudentInSupabase(student: SchoolStudent): Promise<{ ok: boolean; error?: string }> {
+    if (!this.supabase) return { ok: true };
+    const { error } = await this.supabase.from('school_students').upsert({
+      id: student.id,
+      union_id: student.unionId,
+      school_id: student.schoolId,
+      name: student.name,
+      class_name: student.className,
+      guardian_phone: student.guardianPhone,
+      photo_url: student.photoUrl || '',
+      created_at: student.createdAt,
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    this.lastSyncAt = new Date().toISOString();
+    this.lastSyncError = null;
+    this.invalidateReadCaches();
     return { ok: true };
   }
 

@@ -385,6 +385,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
   });
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [editStudentForm, setEditStudentForm] = useState({
+    schoolId: '',
     name: '',
     className: '',
     guardianPhone: '',
@@ -2537,20 +2538,72 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                     className={`${inputCls} font-mono`}
                                     required
                                   />
-                                  <div className="sm:col-span-3 flex justify-end gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setAddingStudentForSchoolId(null)}
-                                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
-                                    >
-                                      বাতিল
-                                    </button>
-                                    <button
-                                      type="submit"
-                                      className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                                    >
-                                      শিক্ষার্থী যুক্ত করুন
-                                    </button>
+                                  <div className="sm:col-span-3 flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      {newStudent.photoUrl && (
+                                        <img
+                                          src={newStudent.photoUrl}
+                                          alt="শিক্ষার্থীর ছবি"
+                                          className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                                        />
+                                      )}
+                                      <label className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1">
+                                        <Upload className="w-3.5 h-3.5" />
+                                        <span>{newStudent.photoUrl ? 'ছবি পরিবর্তন' : 'ছবি আপলোড'}</span>
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          className="hidden"
+                                          onChange={async (e) => {
+                                            const f = e.target.files?.[0];
+                                            if (!f) return;
+                                            try {
+                                              const dataUrl = await readFileAsResizedDataUrl(f, 500, 0.82);
+                                              setNewStudent((prev) => ({
+                                                ...prev,
+                                                photoUrl: dataUrl,
+                                              }));
+                                            } catch (err: unknown) {
+                                              onToast(
+                                                'error',
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'ছবি নেওয়া যায়নি।'
+                                              );
+                                            }
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+                                      {newStudent.photoUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setNewStudent((prev) => ({ ...prev, photoUrl: '' }))
+                                          }
+                                          className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer"
+                                          title="ছবি সরান"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAddingStudentForSchoolId(null)}
+                                        className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs cursor-pointer"
+                                      >
+                                        বাতিল
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={busy}
+                                        className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                      >
+                                        শিক্ষার্থী যুক্ত করুন
+                                      </button>
+                                    </div>
                                   </div>
                                 </form>
                               )}
@@ -2563,7 +2616,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                       className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0D101B] border border-slate-100 dark:border-slate-800/80 text-xs"
                                     >
                                       {editingStudentId === st.id ? (
-                                        <div className="space-y-1.5">
+                                        <div className="space-y-2">
                                           <input
                                             value={editStudentForm.name}
                                             onChange={(e) =>
@@ -2572,6 +2625,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                                 name: e.target.value,
                                               })
                                             }
+                                            placeholder="শিক্ষার্থীর নাম *"
                                             className={inputCls}
                                           />
                                           <div className="grid grid-cols-2 gap-1.5">
@@ -2583,6 +2637,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                                   className: e.target.value,
                                                 })
                                               }
+                                              placeholder="শ্রেণি *"
                                               className={inputCls}
                                             />
                                             <input
@@ -2593,23 +2648,110 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                                   guardianPhone: e.target.value,
                                                 })
                                               }
+                                              placeholder="অভিভাবকের নাম্বার *"
                                               className={`${inputCls} font-mono`}
                                             />
+                                          </div>
+                                          {unionDetail.schools.length > 1 && (
+                                            <select
+                                              value={editStudentForm.schoolId}
+                                              onChange={(e) =>
+                                                setEditStudentForm({
+                                                  ...editStudentForm,
+                                                  schoolId: e.target.value,
+                                                })
+                                              }
+                                              className={inputCls}
+                                            >
+                                              {unionDetail.schools.map((optSc) => (
+                                                <option key={optSc.id} value={optSc.id}>
+                                                  স্কুল: {optSc.schoolName}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          )}
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <SafeImage
+                                              src={editStudentForm.photoUrl}
+                                              alt={editStudentForm.name || st.name}
+                                              fallbackLabel={(editStudentForm.name || st.name).slice(0, 2)}
+                                              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                            />
+                                            <input
+                                              value={editStudentForm.photoUrl}
+                                              onChange={(e) =>
+                                                setEditStudentForm({
+                                                  ...editStudentForm,
+                                                  photoUrl: e.target.value,
+                                                })
+                                              }
+                                              className={`${inputCls} flex-1 min-w-[110px]`}
+                                              placeholder="ছবির লিংক বা আপলোড করুন"
+                                            />
+                                            <label className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                                              <Upload className="w-3.5 h-3.5" />
+                                              <span>ছবি</span>
+                                              <input
+                                                type="file"
+                                                accept="image/*"
+                                                className="hidden"
+                                                onChange={async (e) => {
+                                                  const f = e.target.files?.[0];
+                                                  if (!f) return;
+                                                  try {
+                                                    const dataUrl = await readFileAsResizedDataUrl(
+                                                      f,
+                                                      500,
+                                                      0.82
+                                                    );
+                                                    setEditStudentForm((prev) => ({
+                                                      ...prev,
+                                                      photoUrl: dataUrl,
+                                                    }));
+                                                  } catch (err: unknown) {
+                                                    onToast(
+                                                      'error',
+                                                      err instanceof Error
+                                                        ? err.message
+                                                        : 'ছবি নেওয়া যায়নি।'
+                                                    );
+                                                  }
+                                                  e.target.value = '';
+                                                }}
+                                              />
+                                            </label>
+                                            {editStudentForm.photoUrl && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditStudentForm((prev) => ({
+                                                    ...prev,
+                                                    photoUrl: '',
+                                                  }))
+                                                }
+                                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 cursor-pointer shrink-0"
+                                                title="ছবি সরান"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
                                           </div>
                                           <div className="flex justify-end gap-1.5">
                                             <button
                                               type="button"
+                                              disabled={busy}
                                               onClick={() => setEditingStudentId(null)}
-                                              className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 cursor-pointer"
+                                              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
                                             >
                                               বাতিল
                                             </button>
                                             <button
                                               type="button"
+                                              disabled={busy}
                                               onClick={() => handleSaveStudentEdit(st.id)}
-                                              className="px-2 py-1 rounded-md bg-emerald-600 text-white font-semibold cursor-pointer"
+                                              className="px-2.5 py-1 rounded-md bg-emerald-600 text-white font-semibold cursor-pointer disabled:opacity-60"
                                             >
-                                              সংরক্ষণ
+                                              {busy ? 'সংরক্ষণ হচ্ছে...' : 'সংরক্ষণ'}
                                             </button>
                                           </div>
                                         </div>
@@ -2619,6 +2761,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                             <SafeImage
                                               src={st.photoUrl}
                                               alt={st.name}
+                                              fallbackLabel={st.name.slice(0, 2)}
                                               className="w-8 h-8 rounded-lg object-cover shrink-0"
                                             />
                                             <div className="min-w-0">
@@ -2634,13 +2777,15 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                               onClick={() => {
                                                 setEditingStudentId(st.id);
                                                 setEditStudentForm({
+                                                  schoolId: st.schoolId,
                                                   name: st.name,
                                                   className: st.className,
                                                   guardianPhone: st.guardianPhone,
-                                                  photoUrl: st.photoUrl,
+                                                  photoUrl: st.photoUrl || '',
                                                 });
                                               }}
                                               className="p-1 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                                              title="শিক্ষার্থীর তথ্য ও ছবি এডিট করুন"
                                             >
                                               <Pencil className="w-3 h-3" />
                                             </button>
@@ -2648,6 +2793,7 @@ export const AdminUnionInspector: React.FC<AdminUnionInspectorProps> = ({
                                               type="button"
                                               onClick={() => handleDeleteStudent(st.id)}
                                               className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 cursor-pointer"
+                                              title="শিক্ষার্থী ডিলিট করুন"
                                             >
                                               <Trash2 className="w-3 h-3" />
                                             </button>
