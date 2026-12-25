@@ -774,14 +774,29 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
     const marked = present + absent + late + leave;
     const ratePct = marked > 0 ? Math.round(((present + late) / marked) * 100) : 0;
 
+    const uniqueSchools = Array.from(
+      new Set(rows.map((r) => r.schoolName).filter((n) => n && n.trim().length > 0))
+    );
+    const uniqueUnions = Array.from(
+      new Set(rows.map((r) => r.unionName).filter((n) => n && n.trim().length > 0))
+    );
+
+    const resolvedUnionLabel = attUnionFilter
+      ? unionNameMap.get(attUnionFilter) || 'নির্বাচিত ইউনিয়ন'
+      : uniqueUnions.length === 1
+        ? uniqueUnions[0]
+        : 'সকল ১৩টি ইউনিয়ন';
+
+    const resolvedSchoolLabel = attSchoolFilter
+      ? schoolMap.get(attSchoolFilter)?.schoolName || 'নির্বাচিত গীতা স্কুল'
+      : uniqueSchools.length === 1
+        ? uniqueSchools[0]
+        : 'সকল গীতা স্কুল';
+
     return {
       appName: appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)',
-      unionLabel: attUnionFilter
-        ? unionNameMap.get(attUnionFilter) || 'নির্বাচিত ইউনিয়ন'
-        : 'সকল ১৩টি ইউনিয়ন',
-      schoolLabel: attSchoolFilter
-        ? schoolMap.get(attSchoolFilter)?.schoolName || 'নির্বাচিত গীতা স্কুল'
-        : 'সকল গীতা স্কুল',
+      unionLabel: resolvedUnionLabel,
+      schoolLabel: resolvedSchoolLabel,
       dateKey: dailyDate,
       summary: { total, present, absent, late, leave, unmarked, marked, ratePct },
       rows,

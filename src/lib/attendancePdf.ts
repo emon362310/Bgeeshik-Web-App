@@ -249,15 +249,19 @@ function drawHeaderBanner(
 
   if (compact) {
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 22px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, input.appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)', tx, by + 48, maxTextW);
+    ctx.font = `700 20px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, input.appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)', tx, by + 40, maxTextW);
+
+    ctx.fillStyle = '#FCD34D';
+    ctx.font = `800 23px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, input.schoolLabel, tx, by + 72, maxTextW);
 
     ctx.fillStyle = '#E2E8F0';
-    ctx.font = `500 16px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, `${reportSubtitle} · ${input.schoolLabel}`, tx, by + 80, maxTextW);
+    ctx.font = `500 13.5px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, `${reportSubtitle} · ${input.unionLabel}`, tx, by + 96, maxTextW);
   } else {
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 28px ${FONT_FAMILY}`;
+    ctx.font = `700 26px ${FONT_FAMILY}`;
     drawTruncatedText(ctx, input.appName || 'বাংলাদেশ গীতা শিক্ষা কমিটি (বাগীশিক)', tx, by + 58, maxTextW);
 
     ctx.fillStyle = '#FCD34D';
@@ -266,7 +270,7 @@ function drawHeaderBanner(
 
     ctx.fillStyle = '#E2E8F0';
     ctx.font = `500 16px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, `${input.unionLabel}  ·  ${input.schoolLabel}`, tx, by + 128, maxTextW);
+    drawTruncatedText(ctx, input.unionLabel, tx, by + 128, maxTextW);
 
     ctx.fillStyle = '#CBD5E1';
     ctx.font = `400 14px ${FONT_FAMILY}`;
@@ -309,6 +313,64 @@ function drawHeaderBanner(
   }
 
   return by + bh + 6;
+}
+
+function drawSchoolTitleBanner(
+  ctx: CanvasRenderingContext2D,
+  schoolLabel: string,
+  unionLabel: string,
+  x: number,
+  w: number,
+  y: number
+): number {
+  const h = 98;
+  const cx = x + w / 2;
+
+  // Soft tinted card with crisp indigo-purple border
+  const bgGrad = ctx.createLinearGradient(x, y, x + w, y);
+  bgGrad.addColorStop(0, '#EEF2FF');
+  bgGrad.addColorStop(0.5, '#FFFFFF');
+  bgGrad.addColorStop(1, '#F5F3FF');
+  ctx.fillStyle = bgGrad;
+  ctx.strokeStyle = '#6366F1';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 16);
+  ctx.fill();
+  ctx.stroke();
+
+  // Left & Right gold-indigo vertical accent bars
+  ctx.fillStyle = '#4C1D95';
+  ctx.beginPath();
+  ctx.roundRect(x, y + 10, 7, h - 20, [0, 6, 6, 0]);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(x + w - 7, y + 10, 7, h - 20, [6, 0, 0, 6]);
+  ctx.fill();
+
+  const isSingleSchool =
+    schoolLabel && !schoolLabel.startsWith('সকল ') && schoolLabel.trim().length > 0;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#4338CA';
+  ctx.font = `700 13px ${FONT_FAMILY}`;
+  ctx.fillText(isSingleSchool ? 'গীতা স্কুলের নাম' : 'প্রতিষ্ঠানের আওতা', cx, y + 24);
+
+  // Auto-fit large bold school name so long names remain legible without truncation
+  const maxTextW = w - 64;
+  let fontSize = 38;
+  ctx.font = `800 ${fontSize}px ${FONT_FAMILY}`;
+  while (fontSize > 22 && ctx.measureText(schoolLabel).width > maxTextW) {
+    fontSize -= 2;
+    ctx.font = `800 ${fontSize}px ${FONT_FAMILY}`;
+  }
+  ctx.fillStyle = '#0F172A';
+  drawTruncatedText(ctx, schoolLabel, cx, y + 63, maxTextW);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `600 14.5px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, unionLabel, cx, y + 86, maxTextW);
+
+  return y + h;
 }
 
 function drawSignatures(ctx: CanvasRenderingContext2D, y: number): void {
@@ -380,13 +442,13 @@ export async function buildDailyFullAttendancePdfPages(
   const rowH = 44;
   const tableHeaderH = 46;
 
-  // Compute pagination chunks
-  const p1TableTop = 342;
+  // Compute pagination chunks (accounting for prominent School Name banner on Page 1)
+  const p1TableTop = 446;
   const p1UsableBottom = A4_H - 180; // reserve space for signatures + footer if single page
   const p1MaxRowsIfSingle = Math.floor((p1UsableBottom - p1TableTop - tableHeaderH) / rowH);
   const p1MaxRowsIfMulti = Math.floor((A4_H - 92 - p1TableTop - tableHeaderH) / rowH);
 
-  const pNextTableTop = 176;
+  const pNextTableTop = 170;
   const pNextMaxRowsIfLast = Math.floor((A4_H - 180 - pNextTableTop - tableHeaderH) / rowH);
   const pNextMaxRowsIfMid = Math.floor((A4_H - 92 - pNextTableTop - tableHeaderH) / rowH);
 
@@ -444,9 +506,19 @@ export async function buildDailyFullAttendancePdfPages(
     let tableY = pNextTableTop;
 
     if (isFirst) {
+      // Prominent School Name Banner on Page 1
+      const afterSchoolY = drawSchoolTitleBanner(
+        ctx,
+        input.schoolLabel,
+        input.unionLabel,
+        marginX,
+        tableW,
+        afterHeaderY + 18
+      );
+
       // Summary KPI Strip on Page 1
-      const stripY = afterHeaderY + 22;
-      const stripH = 88;
+      const stripY = afterSchoolY + 18;
+      const stripH = 84;
       const kpis = [
         {
           label: 'মোট শিক্ষার্থী',
@@ -512,14 +584,14 @@ export async function buildDailyFullAttendancePdfPages(
         ctx.textAlign = 'center';
         ctx.fillStyle = '#475569';
         ctx.font = `600 12.5px ${FONT_FAMILY}`;
-        ctx.fillText(k.label, kx + cardW / 2, stripY + 28);
+        ctx.fillText(k.label, kx + cardW / 2, stripY + 26);
 
         ctx.fillStyle = k.fg;
-        ctx.font = `800 26px ${FONT_FAMILY}`;
-        ctx.fillText(k.unit ? `${k.value} ${k.unit}` : k.value, kx + cardW / 2, stripY + 66);
+        ctx.font = `800 25px ${FONT_FAMILY}`;
+        ctx.fillText(k.unit ? `${k.value} ${k.unit}` : k.value, kx + cardW / 2, stripY + 63);
       });
 
-      tableY = stripY + stripH + 22;
+      tableY = stripY + stripH + 18;
     }
 
     // Table Header
@@ -692,9 +764,19 @@ export async function buildDailySummaryAttendancePdfPages(
   const { total, present, absent, late, leave, unmarked, marked, ratePct } = input.summary;
   const denom = Math.max(1, total);
 
+  // Prominent School Name Banner directly under header
+  const afterSchoolY = drawSchoolTitleBanner(
+    ctx,
+    input.schoolLabel,
+    input.unionLabel,
+    marginX,
+    contentW,
+    afterHeaderY + 18
+  );
+
   // Subtle decorative background badge panel
-  const heroY = afterHeaderY + 46;
-  const heroH = 290;
+  const heroY = afterSchoolY + 24;
+  const heroH = 266;
   ctx.fillStyle = '#F8FAFC';
   ctx.strokeStyle = '#E2E8F0';
   ctx.lineWidth = 2;
@@ -706,8 +788,8 @@ export async function buildDailySummaryAttendancePdfPages(
   // Left: Donut Ring Chart
   const donutCx = marginX + 185;
   const donutCy = heroY + heroH / 2;
-  const donutR = 96;
-  const donutStroke = 24;
+  const donutR = 92;
+  const donutStroke = 23;
 
   // Base track
   ctx.strokeStyle = '#E2E8F0';
@@ -737,11 +819,11 @@ export async function buildDailySummaryAttendancePdfPages(
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#0F172A';
-  ctx.font = `800 44px ${FONT_FAMILY}`;
+  ctx.font = `800 42px ${FONT_FAMILY}`;
   ctx.fillText(`${toBengaliNum(ratePct)}%`, donutCx, donutCy + 8);
   ctx.fillStyle = '#64748B';
   ctx.font = `600 15px ${FONT_FAMILY}`;
-  ctx.fillText('উপস্থিতির হার', donutCx, donutCy + 36);
+  ctx.fillText('উপস্থিতির হার', donutCx, donutCy + 35);
 
   // Right: Highlight Summary Details inside Hero Card
   const infoX = marginX + 345;
@@ -750,34 +832,34 @@ export async function buildDailySummaryAttendancePdfPages(
 
   ctx.fillStyle = '#4C1D95';
   ctx.font = `700 15px ${FONT_FAMILY}`;
-  ctx.fillText('আজকের উপস্থিতির সামগ্রিক চিত্র', infoX, heroY + 62);
+  ctx.fillText('আজকের উপস্থিতির সামগ্রিক চিত্র', infoX, heroY + 52);
 
   ctx.fillStyle = '#0F172A';
   ctx.font = `800 32px ${FONT_FAMILY}`;
   ctx.fillText(
     formatBengaliFullDate(input.dateKey).full,
     infoX,
-    heroY + 106
+    heroY + 96
   );
   ctx.fillStyle = '#475569';
-  ctx.font = `500 17px ${FONT_FAMILY}`;
+  ctx.font = `500 16.5px ${FONT_FAMILY}`;
   drawTruncatedText(
     ctx,
     `${formatBengaliFullDate(input.dateKey).weekday}  ·  ${input.unionLabel}`,
     infoX,
-    heroY + 140,
+    heroY + 128,
     infoW
   );
-  ctx.fillStyle = '#334155';
-  ctx.font = `600 17px ${FONT_FAMILY}`;
-  drawTruncatedText(ctx, `স্কুল: ${input.schoolLabel}`, infoX, heroY + 174, infoW);
+  ctx.fillStyle = '#1E293B';
+  ctx.font = `700 19px ${FONT_FAMILY}`;
+  drawTruncatedText(ctx, `স্কুল: ${input.schoolLabel}`, infoX, heroY + 162, infoW);
 
   // Pill inside hero
   ctx.fillStyle = marked > 0 ? '#DCFCE7' : '#FEF3C7';
   ctx.strokeStyle = marked > 0 ? '#86EFAC' : '#FCD34D';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(infoX, heroY + 204, Math.min(390, infoW), 44, 12);
+  ctx.roundRect(infoX, heroY + 188, Math.min(390, infoW), 44, 12);
   ctx.fill();
   ctx.stroke();
 
@@ -787,13 +869,13 @@ export async function buildDailySummaryAttendancePdfPages(
     marked > 0
       ? `মোট ${toBengaliNum(total)} জনের মধ্যে ${toBengaliNum(marked)} জনের হাজিরা সম্পন্ন`
       : 'এই তারিখে এখনো কোনো হাজিরা এন্ট্রি হয়নি';
-  drawTruncatedText(ctx, statusLine, infoX + 18, heroY + 232, Math.min(354, infoW - 36));
+  drawTruncatedText(ctx, statusLine, infoX + 18, heroY + 216, Math.min(354, infoW - 36));
 
   // Main 2x2 Executive KPI Cards
-  const gridY = heroY + heroH + 44;
-  const gridGap = 26;
+  const gridY = heroY + heroH + 26;
+  const gridGap = 20;
   const cardW = (contentW - gridGap) / 2;
-  const cardH = 198;
+  const cardH = 182;
 
   const pctOfTotal = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0);
 
@@ -858,25 +940,25 @@ export async function buildDailySummaryAttendancePdfPages(
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#0F172A';
-    ctx.font = `700 22px ${FONT_FAMILY}`;
-    ctx.fillText(c.title, x + 28, y + 52);
+    ctx.font = `700 21px ${FONT_FAMILY}`;
+    ctx.fillText(c.title, x + 28, y + 48);
 
     ctx.fillStyle = '#64748B';
     ctx.font = `600 13px "Plus Jakarta Sans", ${FONT_FAMILY}`;
-    ctx.fillText(c.subtitle, x + 28, y + 76);
+    ctx.fillText(c.subtitle, x + 28, y + 70);
 
     ctx.fillStyle = c.accent;
-    ctx.font = `800 56px ${FONT_FAMILY}`;
-    ctx.fillText(`${toBengaliNum(c.value)} জন`, x + 28, y + 142);
+    ctx.font = `800 52px ${FONT_FAMILY}`;
+    ctx.fillText(`${toBengaliNum(c.value)} জন`, x + 28, y + 130);
 
     ctx.fillStyle = '#475569';
-    ctx.font = `500 14.5px ${FONT_FAMILY}`;
-    drawTruncatedText(ctx, c.note, x + 28, y + 174, cardW - 56);
+    ctx.font = `500 14px ${FONT_FAMILY}`;
+    drawTruncatedText(ctx, c.note, x + 28, y + 160, cardW - 56);
   });
 
   // Secondary Row: Late + Unmarked (so every count reconciles clearly)
-  const subRowY = gridY + cardH * 2 + gridGap + 26;
-  const subCardH = 104;
+  const subRowY = gridY + cardH * 2 + gridGap + 20;
+  const subCardH = 96;
   const subCards = [
     {
       label: 'দেরি করে উপস্থিত (Late)',
@@ -908,21 +990,21 @@ export async function buildDailySummaryAttendancePdfPages(
     ctx.textAlign = 'left';
     ctx.fillStyle = '#334155';
     ctx.font = `700 17px ${FONT_FAMILY}`;
-    ctx.fillText(sc.label, x + 26, subRowY + 42);
+    ctx.fillText(sc.label, x + 26, subRowY + 40);
 
     ctx.fillStyle = '#64748B';
     ctx.font = `500 14px ${FONT_FAMILY}`;
-    ctx.fillText(`মোটের ${sc.extra}`, x + 26, subRowY + 72);
+    ctx.fillText(`মোটের ${sc.extra}`, x + 26, subRowY + 68);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = sc.color;
-    ctx.font = `800 34px ${FONT_FAMILY}`;
-    ctx.fillText(`${toBengaliNum(sc.value)} জন`, x + cardW - 26, subRowY + 66);
+    ctx.font = `800 32px ${FONT_FAMILY}`;
+    ctx.fillText(`${toBengaliNum(sc.value)} জন`, x + cardW - 26, subRowY + 62);
   });
 
   // Stacked Horizontal Distribution Bar
-  const barCardY = subRowY + subCardH + 34;
-  const barCardH = 190;
+  const barCardY = subRowY + subCardH + 24;
+  const barCardH = 176;
   ctx.fillStyle = '#FFFFFF';
   ctx.strokeStyle = '#E2E8F0';
   ctx.lineWidth = 2;
@@ -933,13 +1015,13 @@ export async function buildDailySummaryAttendancePdfPages(
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0F172A';
-  ctx.font = `700 20px ${FONT_FAMILY}`;
-  ctx.fillText('উপস্থিতির অনুপাত বিশ্লেষণ', marginX + 30, barCardY + 42);
+  ctx.font = `700 19px ${FONT_FAMILY}`;
+  ctx.fillText('উপস্থিতির অনুপাত বিশ্লেষণ', marginX + 30, barCardY + 38);
 
   const barX = marginX + 30;
-  const barY = barCardY + 66;
+  const barY = barCardY + 58;
   const barW = contentW - 60;
-  const barH = 38;
+  const barH = 36;
 
   ctx.save();
   ctx.beginPath();
@@ -966,7 +1048,7 @@ export async function buildDailySummaryAttendancePdfPages(
   ctx.restore();
 
   // Legend items inside bar card
-  const lgY = barY + 74;
+  const lgY = barY + 68;
   const lgGap = barW / barParts.length;
   barParts.forEach((bp, i) => {
     const lx = barX + i * lgGap;
@@ -989,10 +1071,10 @@ export async function buildDailySummaryAttendancePdfPages(
   });
 
   // Reconciliation equation bar
-  const eqY = barCardY + barCardH + 26;
+  const eqY = barCardY + barCardH + 20;
   ctx.fillStyle = '#F1F5F9';
   ctx.beginPath();
-  ctx.roundRect(marginX, eqY, contentW, 56, 12);
+  ctx.roundRect(marginX, eqY, contentW, 52, 12);
   ctx.fill();
   ctx.textAlign = 'center';
   ctx.fillStyle = '#334155';
@@ -1000,11 +1082,11 @@ export async function buildDailySummaryAttendancePdfPages(
   ctx.fillText(
     `মোট হিসাব: উপস্থিত (${toBengaliNum(present)}) + দেরি (${toBengaliNum(late)}) + ছুটি (${toBengaliNum(leave)}) + অনুপস্থিত (${toBengaliNum(absent)}) + বাকি (${toBengaliNum(unmarked)}) = ${toBengaliNum(total)} জন`,
     A4_W / 2,
-    eqY + 34
+    eqY + 32
   );
 
   // Signature block
-  drawSignatures(ctx, A4_H - 150);
+  drawSignatures(ctx, A4_H - 148);
   drawFooterBar(ctx, 0, 1, input.dateKey);
 
   return [canvas.toDataURL('image/png')];
