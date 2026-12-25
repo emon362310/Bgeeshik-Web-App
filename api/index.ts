@@ -30,6 +30,7 @@ export default async function handler(req: Request, res: Response): Promise<void
       pathOnly === '/api/auth/logout' ||
       pathOnly === '/api/auth/forgot-password' ||
       pathOnly === '/api/union/dashboard' ||
+      pathOnly === '/api/union/attendance/records' ||
       pathOnly === '/api/main-admin/status' ||
       pathOnly === '/api/main-admin/login' ||
       pathOnly === '/api/main-admin/overview' ||

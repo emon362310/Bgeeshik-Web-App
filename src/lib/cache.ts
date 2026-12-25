@@ -22,11 +22,14 @@ export const CACHE_KEYS = {
   adminUnion: (unionId: string) => `admin:union:${unionId}`,
   adminAttendance: (filterKey: string) => `admin:att:${filterKey}`,
   userDashboard: (userId: string, unionId: string) => `user:${userId}:dash:${unionId}`,
+  userAttendance: (userId: string, unionId: string, filterKey: string) =>
+    `user:${userId}:att:${unionId}:${filterKey}`,
 } as const;
 
 export const CACHE_TTL = {
   bootstrap: 5 * 60 * 1000, // 5 min (background revalidated)
   dashboard: 60 * 1000, // 1 min
+  userAttendance: 45 * 1000, // 45s
   adminStatus: 2 * 60 * 1000, // 2 min
   adminOverview: 45 * 1000, // 45s
   adminUnion: 45 * 1000, // 45s

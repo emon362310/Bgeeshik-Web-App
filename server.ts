@@ -3256,6 +3256,41 @@ export function createApiApp(): Express {
     res.json({ ok: true });
   });
 
+  app.get('/api/union/attendance/records', requireUserAuth, async (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const force = req.query.refresh === '1';
+    await store.pullAttendanceFromSupabase(force);
+    const state = store.getState();
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+
+    const union = state.unions.find((u) => u.id === user.unionId) || null;
+    const unionSchools = state.schools.filter((s) => s.unionId === user.unionId);
+    const filteredStudents = state.students.filter((st) => {
+      if (st.unionId !== user.unionId) return false;
+      if (schoolId && st.schoolId !== schoolId) return false;
+      return true;
+    });
+    const filteredRecords = state.attendanceRecords
+      .filter((r) => {
+        if (r.unionId !== user.unionId) return false;
+        if (month && !r.attendanceDate.startsWith(month)) return false;
+        if (schoolId && r.schoolId !== schoolId) return false;
+        return true;
+      })
+      .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate));
+
+    res.json({
+      union,
+      schools: unionSchools,
+      students: filteredStudents,
+      records: filteredRecords,
+      teachers: state.attendanceTeachers
+        .filter((t) => t.unionId === user.unionId)
+        .map((t) => store.sanitizeAttendanceTeacher(t)),
+    });
+  });
+
   app.get('/api/main-admin/attendance/records', requireMainAdminAuth, async (req, res) => {
     const force = req.query.refresh === '1';
     await store.pullAttendanceFromSupabase(force);

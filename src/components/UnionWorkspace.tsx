@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Award,
+  CalendarCheck,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -69,6 +70,11 @@ const HomeFeatureModal = lazy(() =>
 );
 const FinanceInvoiceModal = lazy(() =>
   import('./FinanceInvoiceModal.tsx').then((m) => ({ default: m.FinanceInvoiceModal }))
+);
+const UnionAttendanceReportModal = lazy(() =>
+  import('./UnionAttendanceReportModal.tsx').then((m) => ({
+    default: m.UnionAttendanceReportModal,
+  }))
 );
 
 type BottomTab = 'home' | 'members' | 'schools' | 'events' | 'finance' | 'admin';
@@ -165,6 +171,7 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerPage, setDrawerPage] = useState<DrawerPageType>(null);
   const [homeFeatureModal, setHomeFeatureModal] = useState<HomeFeatureModalType>(null);
+  const [showAttendanceReport, setShowAttendanceReport] = useState(false);
 
   // 2-second image slider index
   const [slideIdx, setSlideIdx] = useState(0);
@@ -885,24 +892,28 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
               <div className="grid grid-cols-4 gap-1.5 sm:gap-4 py-1">
                 {[
                   {
-                    key: 'gallery' as const,
-                    title: 'ইমেজ গ্যালারি',
-                    icon: HOME_FEATURE_ICONS.gallery,
+                    key: 'attendanceReport' as const,
+                    title: 'অ্যাটেনডেন্স রিপোর্ট',
+                    icon: null as string | null,
+                    badgeVariant: 'attendance' as const,
                   },
                   {
                     key: 'fees' as const,
                     title: 'মাসিক ফি',
                     icon: HOME_FEATURE_ICONS.monthlyFee,
+                    badgeVariant: 'image' as const,
                   },
                   {
                     key: 'meetings' as const,
                     title: 'দ্বিমাসিক সভা সিডিউল',
                     icon: HOME_FEATURE_ICONS.schedule,
+                    badgeVariant: 'image' as const,
                   },
                   {
                     key: 'trainers' as const,
                     title: 'প্রশিক্ষক',
                     icon: null as string | null,
+                    badgeVariant: 'trainers' as const,
                   },
                 ].map((btn) => (
                   <motion.button
@@ -910,7 +921,13 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                     type="button"
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.94 }}
-                    onClick={() => setHomeFeatureModal(btn.key)}
+                    onClick={() => {
+                      if (btn.key === 'attendanceReport') {
+                        setShowAttendanceReport(true);
+                      } else {
+                        setHomeFeatureModal(btn.key);
+                      }
+                    }}
                     className="group flex flex-col items-center justify-start gap-2 py-1 px-0.5 sm:px-1 text-center cursor-pointer focus:outline-none"
                   >
                     <span className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl p-1 bg-white dark:bg-[#132227] border border-teal-200/80 dark:border-teal-800/70 shadow-[0_8px_20px_rgba(8,122,130,0.15)] group-hover:shadow-[0_12px_24px_rgba(14,154,163,0.26)] group-hover:border-[#13B4BC] transition-all flex items-center justify-center shrink-0">
@@ -920,6 +937,10 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
                           alt={btn.title}
                           className="w-full h-full rounded-xl object-cover"
                         />
+                      ) : btn.badgeVariant === 'attendance' ? (
+                        <span className="w-full h-full rounded-xl bg-gradient-to-br from-indigo-600 via-[#4F46E5] to-[#0E9AA3] text-white flex items-center justify-center shadow-inner">
+                          <CalendarCheck className="w-7 h-7 sm:w-8 sm:h-8" />
+                        </span>
                       ) : (
                         <span className="w-full h-full rounded-xl bg-gradient-to-br from-[#087A82] via-[#0E9AA3] to-[#17BFC8] text-white flex items-center justify-center shadow-inner">
                           <Award className="w-7 h-7 sm:w-8 sm:h-8" />
@@ -3255,6 +3276,18 @@ export const UnionWorkspace: React.FC<UnionWorkspaceProps> = ({
             trainers={data.trainers || []}
             schools={data.schools || []}
             onRefresh={fetchDashboard}
+            onToast={onToast}
+          />
+        )}
+
+        {showAttendanceReport && (
+          <UnionAttendanceReportModal
+            open={showAttendanceReport}
+            onClose={() => setShowAttendanceReport(false)}
+            userId={user.id}
+            appName={data.globalSettings?.appName}
+            union={union}
+            schools={data.schools || []}
             onToast={onToast}
           />
         )}
