@@ -1256,23 +1256,38 @@ export const AdminAttendancePanel: React.FC<AdminAttendancePanelProps> = ({
 
     // Signatures & Footer
     const sigY = canvasH - 84;
+    const uniqueSheetSchools = new Set(
+      studentRows.map((r) => r.schoolName).filter((n) => n && n.trim().length > 0)
+    );
+    const isSingleSchoolSheet = Boolean(attSchoolFilter) || uniqueSheetSchools.size === 1;
+    const leftSigLabel = isSingleSchoolSheet
+      ? 'গীতা প্রশিক্ষক'
+      : 'গীতা বিদ্যাপীঠ পরিচালনা বিষয়ক সম্পাদক';
+
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(90, sigY);
-    ctx.lineTo(410, sigY);
-    ctx.moveTo(canvasW / 2 - 160, sigY);
-    ctx.lineTo(canvasW / 2 + 160, sigY);
-    ctx.moveTo(canvasW - 410, sigY);
+    ctx.lineTo(500, sigY);
+    ctx.moveTo(canvasW / 2 - 170, sigY);
+    ctx.lineTo(canvasW / 2 + 170, sigY);
+    ctx.moveTo(canvasW - 430, sigY);
     ctx.lineTo(canvasW - 90, sigY);
     ctx.stroke();
 
     ctx.fillStyle = '#0F172A';
     ctx.textAlign = 'center';
+    let leftSigFont = 20;
+    ctx.font = `700 ${leftSigFont}px "Noto Sans Bengali", sans-serif`;
+    while (leftSigFont > 15 && ctx.measureText(leftSigLabel).width > 420) {
+      leftSigFont -= 1;
+      ctx.font = `700 ${leftSigFont}px "Noto Sans Bengali", sans-serif`;
+    }
+    ctx.fillText(leftSigLabel, 295, sigY + 32);
+
     ctx.font = '700 20px "Noto Sans Bengali", sans-serif';
-    ctx.fillText('গীতা শিক্ষকের স্বাক্ষর', 250, sigY + 32);
-    ctx.fillText('ইউনিয়ন এডমিন / সভাপতি', canvasW / 2, sigY + 32);
-    ctx.fillText('মেইন এডমিন / কেন্দ্রীয় অনুমোদন', canvasW - 250, sigY + 32);
+    ctx.fillText('সভাপতি', canvasW / 2, sigY + 32);
+    ctx.fillText('সাধারণ সম্পাদক', canvasW - 260, sigY + 32);
 
     return canvas.toDataURL('image/png');
   };

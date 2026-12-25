@@ -373,11 +373,16 @@ function drawSchoolTitleBanner(
   return y + h;
 }
 
-function drawSignatures(ctx: CanvasRenderingContext2D, y: number): void {
-  const leftCx = 205;
+function isSingleSchoolReport(schoolLabel: string): boolean {
+  return Boolean(schoolLabel && schoolLabel.trim().length > 0 && !schoolLabel.startsWith('সকল '));
+}
+
+function drawSignatures(ctx: CanvasRenderingContext2D, y: number, isSingleSchool: boolean): void {
+  const leftCx = 240;
   const midCx = A4_W / 2;
-  const rightCx = A4_W - 205;
-  const half = 128;
+  const rightCx = A4_W - 240;
+  const half = 165;
+  const maxLabelW = half * 2 + 12;
 
   ctx.strokeStyle = '#64748B';
   ctx.lineWidth = 1.5;
@@ -390,12 +395,26 @@ function drawSignatures(ctx: CanvasRenderingContext2D, y: number): void {
   ctx.lineTo(rightCx + half, y);
   ctx.stroke();
 
+  const labels = isSingleSchool
+    ? ['গীতা প্রশিক্ষক', 'সভাপতি', 'সাধারণ সম্পাদক']
+    : ['গীতা বিদ্যাপীঠ পরিচালনা বিষয়ক সম্পাদক', 'সভাপতি', 'সাধারণ সম্পাদক'];
+
   ctx.fillStyle = '#1E293B';
   ctx.textAlign = 'center';
-  ctx.font = `600 16px ${FONT_FAMILY}`;
-  ctx.fillText('গীতা শিক্ষকের স্বাক্ষর', leftCx, y + 26);
-  ctx.fillText('ইউনিয়ন এডমিন / সভাপতি', midCx, y + 26);
-  ctx.fillText('মেইন এডমিন / অনুমোদন', rightCx, y + 26);
+
+  const drawLabel = (text: string, cx: number) => {
+    let fontSize = 16;
+    ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+    while (fontSize > 12.5 && ctx.measureText(text).width > maxLabelW) {
+      fontSize -= 0.5;
+      ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+    }
+    ctx.fillText(text, cx, y + 26);
+  };
+
+  drawLabel(labels[0], leftCx);
+  drawLabel(labels[1], midCx);
+  drawLabel(labels[2], rightCx);
 }
 
 function drawFooterBar(
@@ -726,7 +745,7 @@ export async function buildDailyFullAttendancePdfPages(
     }
 
     if (isLast) {
-      drawSignatures(ctx, A4_H - 134);
+      drawSignatures(ctx, A4_H - 134, isSingleSchoolReport(input.schoolLabel));
     }
 
     drawFooterBar(ctx, pageIdx, totalPages, input.dateKey);
@@ -1086,7 +1105,7 @@ export async function buildDailySummaryAttendancePdfPages(
   );
 
   // Signature block
-  drawSignatures(ctx, A4_H - 148);
+  drawSignatures(ctx, A4_H - 148, isSingleSchoolReport(input.schoolLabel));
   drawFooterBar(ctx, 0, 1, input.dateKey);
 
   return [canvas.toDataURL('image/png')];
